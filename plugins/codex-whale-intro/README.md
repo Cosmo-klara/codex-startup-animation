@@ -1,6 +1,6 @@
 # Codex Saki 启动动画
 
-当前版使用 Wan 3.0 三秒原片的睁眼段。平滑扫描在约 2.19 秒结束，`CODEX` 字标约在 2.39 秒随金瞳一起点亮。正常播放约 4.94 秒，输出为 1920×1080、60 fps。
+当前版使用 Wan 3.0 三秒原片的睁眼段。平滑扫描在约 2.19 秒结束。金瞳先露出，`CODEX` 字标约在 2.98 秒开始逐渐点亮。正常播放约 4.91 秒，输出为 1920×1080、60 fps。
 
 ## 启动 Codex
 
@@ -10,7 +10,7 @@
 powershell.exe -NoProfile -File .\windows\native-startup.ps1
 ```
 
-通过开始菜单、任务栏或桌面现有入口启动 Microsoft Store 版 ChatGPT / Codex，每个新启动的 Codex 主进程只播放一次片头。从托盘完全退出后再打开，会启动一个新的主进程。只关闭窗口、缩到托盘、最小化或切回原窗口时，沿用当前主进程。监听程序等待 Windows 的窗口事件，收到事件后核对 Codex 的应用包和进程创建时间。播到片尾时，若 Codex 仍在加载，保持睁眼和发丝微动，并显示「正在打开 Codex…」。界面就绪或额外等待满 10 秒时，从当时的画面淡出。按 `Esc`、空格、回车或点击画面可随时跳过。监听随登录启动，商店应用仍照常更新。
+通过开始菜单、任务栏或桌面现有入口启动 Microsoft Store 版 ChatGPT / Codex，每个新启动的 Codex 主进程只播放一次片头。从托盘完全退出后再打开，会启动一个新的主进程。只关闭窗口、缩到托盘、最小化或切回原窗口时，沿用当前主进程。监听程序等待 Windows 的窗口事件，收到事件后核对 Codex 的应用包和进程创建时间。播到片尾时，若 Codex 仍在加载，角色保持睁眼，外侧发梢继续微动。界面就绪或额外等待满 10 秒时，从当时的画面淡出。按 `Esc`、空格、回车或点击画面可随时跳过。监听随登录启动，商店应用仍照常更新。
 
 要停用监听及其登录启动项，给安装命令加上 `-Uninstall`。双击 `CodexWhaleIntro.exe` 也可使用手动片头入口。移动插件目录后，从新位置再次运行安装命令以更新启动路径。
 
@@ -29,9 +29,9 @@ codex plugin add codex-whale-intro@codex-whale-local
 
 ## 素材与构建
 
-角色段使用 Wan 3.0 的原速视频。开场扫描从模型视频首帧开始。待机从最后一张使用的源帧接入，在睁眼已经稳定的几帧间轻缓往返，并预先写入同一个视频。`assets/intro.handoff-ms.txt` 指明播放器接管淡出和等待的位置。音效在进入待机前淡出，`assets` 附上游授权声明和署名。
+角色段使用 Wan 3.0 的原速视频。开场扫描从模型视频首帧开始。待机从最后一张使用的源帧接入，依据源片发丝的运动单独带动外侧发梢，保持脸部和视线稳定。待机预先写入同一个视频。`assets/intro.handoff-ms.txt` 指明播放器接管淡出和等待的位置。音效在进入待机前淡出，`assets` 附上游授权声明和署名。
 
-用制作技能的合成脚本复现当前版本时，使用 `--lead 1.64 --scan-end 2.19 --eye-onset 0.75 --closed-until 0.633333333 --end 2.933333333 --idle-from 2.70 --tail 11`。
+用制作技能的合成脚本复现当前版本时，使用 `--lead 1.64 --scan-end 2.19 --eye-onset 0.75 --title-cue 2.98 --closed-until 0.633333333 --end 2.90 --idle-from 2.43 --tail 11`。
 
 - 演示与时间范围。[黑色大肥鱼启动，0:27](https://www.bilibili.com/video/BV1wspE6EE8b/?t=27)
 - LeeRolling 集成的参考素材。[2K 音频来源](https://github.com/LeeRolling/dsh-boot-suite/tree/5aa5cde893e7abc0fe4e38fde6eeb176da580cb9/templates/whale-girl-scan)

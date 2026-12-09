@@ -393,7 +393,6 @@ internal sealed class SplashWindow : Window
     private readonly DispatcherTimer watchdog;
     private readonly DispatcherTimer handoffTimer;
     private readonly Func<bool> checkReady;
-    private readonly Border waitNotice;
     private readonly Stopwatch elapsed = new Stopwatch();
     private Task<bool> readinessProbe;
     private TimeSpan nextProbe;
@@ -428,27 +427,7 @@ internal sealed class SplashWindow : Window
             UnloadedBehavior = MediaState.Close,
             ScrubbingEnabled = true
         };
-        var layout = new Grid();
-        layout.Children.Add(video);
-        waitNotice = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 40),
-            Padding = new Thickness(17, 7, 17, 7),
-            CornerRadius = new CornerRadius(4),
-            Background = new SolidColorBrush(Color.FromArgb(205, 12, 21, 33)),
-            IsHitTestVisible = false,
-            Visibility = Visibility.Collapsed,
-            Child = new TextBlock
-            {
-                Text = "正在打开 Codex…",
-                Foreground = Brushes.White,
-                FontSize = 15
-            }
-        };
-        layout.Children.Add(waitNotice);
-        Content = layout;
+        Content = video;
 
         watchdog = new DispatcherTimer { Interval = MediaLoadTimeout };
         watchdog.Tick += delegate { FailPlayback(); };
@@ -598,7 +577,6 @@ internal sealed class SplashWindow : Window
                 watchdog.Stop();
                 video.Pause();
             }
-            waitNotice.Visibility = Visibility.Visible;
             handoffDeadline = now + MaximumHandoffWait;
         }
 
@@ -621,7 +599,6 @@ internal sealed class SplashWindow : Window
         if (!handoffDeadline.HasValue)
             return;
 
-        waitNotice.Visibility = Visibility.Collapsed;
         watchdog.Interval = PlaybackGracePeriod;
         watchdog.Start();
         video.Play();
@@ -635,7 +612,6 @@ internal sealed class SplashWindow : Window
         finishing = true;
         watchdog.Stop();
         handoffTimer.Stop();
-        waitNotice.Visibility = Visibility.Collapsed;
         var fade = new DoubleAnimation(0, new Duration(fadeDuration));
         fade.Completed += delegate { Close(); };
         video.BeginAnimation(OpacityProperty, fade);

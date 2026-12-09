@@ -28,7 +28,7 @@ def ass_time(seconds):
     secs, cents = divmod(rem, 100)
     return f"0:{minutes:02}:{secs:02}.{cents:02}"
 
-def prepare_text_filters(work, fonts_dir, cue, duration):
+def prepare_text_filters(work, fonts_dir, cue, title_cue, duration):
     for name in ("consola.ttf", "consolab.ttf", "msyh.ttc", "seguisb.ttf"):
         shutil.copyfile(fonts_dir / name, work / name)
     fonts = work / "fonts"
@@ -37,15 +37,15 @@ def prepare_text_filters(work, fonts_dir, cue, duration):
         shutil.copyfile(fonts_dir / name, fonts / name)
 
     outline_start = 1.60
-    outline_end = cue + 0.62
-    outline_duration = round((cue - outline_start)*1000)
+    outline_end = title_cue + 0.62
+    outline_duration = round((title_cue - outline_start)*1000)
     title = (ASSETS / "title.ass").read_text(encoding="utf-8-sig")
     title = title.replace("0:00:01.78,0:00:03.69", f"{ass_time(outline_start)},{ass_time(outline_end)}")
-    title = title.replace("0:00:02.86,0:00:07.10", f"{ass_time(cue)},{ass_time(duration+0.10)}")
+    title = title.replace("0:00:02.86,0:00:07.10", f"{ass_time(title_cue)},{ass_time(duration+0.10)}")
     title = title.replace(r"\t(0,1090,", f"\\t(0,{outline_duration},")
 
-    sweep_start = ass_time(cue + 0.035)
-    sweep_end = ass_time(cue + 0.55)
+    sweep_start = ass_time(title_cue + 0.035)
+    sweep_end = ass_time(title_cue + 0.55)
     for layer, width, paint in (
         (4, 130, r"\1c&HFFDCC1&\1a&H52&\3c&HFFC890&\3a&H9A&\bord3\blur5"),
         (5, 49, r"\1c&HFFF8E7&\1a&H2A&\bord0\blur0.9"),
@@ -92,6 +92,23 @@ def prepare_text_filters(work, fonts_dir, cue, duration):
     (work / "intro.filter").write_text(",\n".join(filters), encoding="utf-8")
 
 
+def prepare_idle_motion(anchor, motion_reference):
+    half_size = (width // 2, height // 2)
+    anchor_gray, reference_gray = [
+        cv2.cvtColor(cv2.resize(image, half_size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        for image in (anchor, motion_reference)
+    ]
+    flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(anchor_gray, reference_gray, None)
+    flow = cv2.resize(flow * 2, (width, height), interpolation=cv2.INTER_LINEAR)
+    flow = cv2.GaussianBlur(flow, (0, 0), 7)
+    rows, columns = np.mgrid[:height, :width].astype(np.float32)
+    x, y = columns / width, rows / height
+    # Move the loose strands below the bow. Feather to still hair before reaching the face and jewelry.
+    hair = smooth((x-0.11)/0.16) * smooth((0.68-x)/0.11) * smooth((y-0.35)/0.22)
+    strength = hair * np.minimum(1, 12 / np.maximum(1, np.linalg.norm(flow, axis=2)))
+    return np.stack((columns, rows), axis=-1), flow * strength[..., None]
+
+
 def render(args, work):
     capture = cv2.VideoCapture(str(args.video))
     source_fps = capture.get(cv2.CAP_PROP_FPS)
@@ -115,8 +132,9 @@ def render(args, work):
     closed_interp_end = max(0, min(len(source)-1, math.floor(closed_until*source_fps)))
     shot_start = args.lead
     cue = shot_start + args.eye_onset
+    title_cue = args.title_cue if args.title_cue is not None else cue
     scan_duration = min(args.scan_end, cue - 0.12)
-    if scan_duration <= 0 or cue <= 1.60:
+    if scan_duration <= 0 or title_cue <= 1.60:
         raise ValueError("The title cue must be later than 1.60 s and the scan must end before the cue.")
     # Estimate small closed-eye motion at model resolution for visual interpolation during the scan.
     flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
@@ -140,11 +158,15 @@ def render(args, work):
     first, last = source[0], source[-1]
     shot_end = shot_start + len(source)/source_fps
     handoff_at = math.ceil(shot_end*fps-1e-6)/fps
-    idle_start = args.idle_from * source_fps if args.idle_from is not None else None
-    if idle_start is not None and idle_start >= len(source)-1:
-        raise ValueError("The idle segment needs multiple frames before the source out-point.")
+    idle_reference = int(args.idle_from * source_fps) if args.idle_from is not None else None
+    if idle_reference is not None and idle_reference >= len(source)-1:
+        raise ValueError("The idle motion reference must precede the last source frame.")
     frame_count = round((shot_end + args.tail)*fps)
     duration = frame_count/fps
+    if title_cue >= shot_end:
+        raise ValueError("The title cue must precede the end of the live portrait.")
+    if idle_reference is not None:
+        idle_grid, idle_flow = prepare_idle_motion(last, source[idle_reference])
 
 
     # Build the lines from the same native first frame used to start playback.
@@ -234,13 +256,13 @@ def render(args, work):
 
     def frame(t):
         if t >= shot_end:
-            if idle_start is None or t <= handoff_at:
+            if idle_reference is None or t <= handoff_at:
                 return last
-            # Start on the last live frame and gently reverse the already settled motion.
-            phase = (t - handoff_at)*math.tau/2.4
-            position = len(source)-1 - (len(source)-1-idle_start)*(1-math.cos(phase))/2
-            index = min(int(position), len(source)-2)
-            return blend(source[index], source[index+1], position-index)
+            # Continue in the outgoing direction before the loose strands drift back.
+            phase = (t - handoff_at)*math.tau/2.65
+            amount = -0.50*math.sin(phase) + 0.39*(1-math.cos(phase))
+            return cv2.remap(last, idle_grid - amount*idle_flow, None, cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_REFLECT)
         # The scan reveals the live plate while the source is still in its closed-eye hold.
         position = max(0.0, (t - shot_start) * source_fps)
         source_index = min(len(source) - 1, int(position + 1e-6))
@@ -254,14 +276,14 @@ def render(args, work):
         return native_frame
 
 
-    prepare_text_filters(work, args.fonts_dir, cue, duration)
+    prepare_text_filters(work, args.fonts_dir, cue, title_cue, duration)
     cmd = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
            "-thread_queue_size", "32", "-f", "rawvideo", "-pix_fmt", "bgr24",
            "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0"]
     if args.audio:
-        audio_end = handoff_at if idle_start is not None else duration
+        audio_end = handoff_at if idle_reference is not None else duration
         audio_filter = f"apad,afade=t=out:st={audio_end-0.42:.4f}:d=0.42,atrim=duration={audio_end:.4f}"
-        if idle_start is not None:
+        if idle_reference is not None:
             audio_filter += ",apad"
         cmd += ["-i", str(args.audio), "-map", "0:v:0", "-map", "1:a:0",
                 "-af", audio_filter,
@@ -275,7 +297,7 @@ def render(args, work):
         process.stdin.close()
         if process.wait():
             raise RuntimeError("FFmpeg export failed")
-    if idle_start is not None:
+    if idle_reference is not None:
         args.handoff_marker.write_text(f"{round(handoff_at*1000)}\n", encoding="ascii")
     elif args.force:
         args.handoff_marker.unlink(missing_ok=True)
@@ -297,12 +319,13 @@ def main():
     parser.add_argument("--video", type=Path, required=True, help="Native source MP4.")
     parser.add_argument("--output", type=Path, required=True, help="Export MP4.")
     parser.add_argument("--eye-onset", type=float, required=True, help="First iris reveal in the source, in seconds.")
+    parser.add_argument("--title-cue", type=float, help="When the wordmark begins lighting up, in export seconds.")
     parser.add_argument("--end", type=float, help="Exclusive source out-point in seconds.")
     parser.add_argument("--closed-until", type=float, help="Last source time at which closed-eye interpolation is allowed.")
     parser.add_argument("--lead", type=float, default=1.70, help="Position of source frame zero in the introduction.")
     parser.add_argument("--scan-end", type=float, default=2.51, help="Time the scan finishes.")
     parser.add_argument("--tail", type=float, default=1.075, help="Seconds to hold and fade after the source out-point.")
-    parser.add_argument("--idle-from", type=float, help="Start of settled motion to repeat in the tail, in source seconds.")
+    parser.add_argument("--idle-from", type=float, help="Earlier hair motion reference for the idle, in source seconds.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -326,6 +349,8 @@ def main():
         parser.error("The handoff marker already exists. Choose a different path or specify --force.")
     if not all(math.isfinite(getattr(args, name)) for name in ("eye_onset", "lead", "scan_end", "tail")):
         parser.error("Timeline settings must be finite seconds.")
+    if args.title_cue is not None and not math.isfinite(args.title_cue):
+        parser.error("--title-cue must be a finite time in seconds.")
     if args.end is not None and (not math.isfinite(args.end) or args.end <= args.eye_onset):
         parser.error("--end must follow the start of the eye opening.")
     if args.eye_onset < 0 or args.lead < 0 or args.tail < 0.42:
