@@ -62,8 +62,11 @@ def prepare_text_filters(work, fonts_dir, cue, duration):
         ("seguisb.ttf", "Codex", "120", 71, 25, "EDF5FC", 0.00, 0.14),
         ("consolab.ttf", "AI CODING AGENT", "120", 110, 14, "DFEDF7", 0.02, 0.18),
         ("consolab.ttf", "WORKSPACE", "61", 195, 15, "DDEAF4", 0.20, 0.18),
-        ("consolab.ttf", "BOOT SEQUENCE", "61", 214, 15, "DDEAF4", 0.45, 0.18),
+        ("consolab.ttf", "CONTEXT", "61", 214, 15, "DDEAF4", 0.45, 0.18),
+        ("consolab.ttf", "TOOLS", "61", 233, 15, "C6E8F3", 0.67, 0.18),
+        ("consolab.ttf", "SESSION", "61", 252, 15, "DDEAF4", 0.95, 0.18),
         ("consolab.ttf", "DESKTOP", "1855-tw", 69, 15, "E8F5FF", 0.02, 0.18),
+        ("consolab.ttf", "WINDOWS", "1855-tw", 88, 15, "E8F5FF", 0.05, 0.18),
         ("consolab.ttf", "ENVIRONMENT", "1804", 391, 14, "E8F5FF", 0.17, 0.18),
         ("consolab.ttf", "LOCAL", "1804", 409, 14, "E8F5FF", 0.74, 0.18),
         ("msyh.ttc", "进 入 工 作 区", "519-tw/2", 575, 30, "DDF3FF", cue, 0.28),
@@ -71,7 +74,7 @@ def prepare_text_filters(work, fonts_dir, cue, duration):
         ("consola.ttf", "> loading workspace...", "155", 705, 16, "79E4D1", cue-0.47, 0.16),
         ("consola.ttf", "> initializing session...", "155", 729, 16, "79E4D1", cue+0.24, 0.16),
         ("consolab.ttf", "> ready", "155", 752, 16, "8DF8DD", cue+0.65, 0.13),
-        ("consolab.ttf", "CODEX / LOCAL / READY", "61", 971, 14, "DDEAF4", 0.03, 0.18),
+        ("consolab.ttf", "EDIT / REVIEW / TEST", "61", 971, 14, "DDEAF4", 0.03, 0.18),
     )
     filters = []
     for i, (font, caption, x, y, size, color, start, fade) in enumerate(captions):
@@ -299,6 +302,10 @@ def main():
         parser.error("The output path must differ from the inputs.")
     if args.output.exists() and not args.force:
         parser.error("Output already exists. Choose a different path or specify --force.")
+    if not all(math.isfinite(getattr(args, name)) for name in ("eye_onset", "lead", "scan_end", "tail")):
+        parser.error("Timeline settings must be finite seconds.")
+    if args.end is not None and (not math.isfinite(args.end) or args.end <= args.eye_onset):
+        parser.error("--end must follow the start of the eye opening.")
     if args.eye_onset < 0 or args.lead < 0 or args.tail < 0.42:
         parser.error("Set valid lead, onset and tail times. Tail must be at least 0.42 s.")
     if args.closed_until is not None and not 0 <= args.closed_until <= args.eye_onset:
