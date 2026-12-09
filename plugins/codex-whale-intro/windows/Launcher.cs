@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,14 +13,53 @@ using System.Windows.Threading;
 
 internal static class Launcher
 {
-    private const string CodexAppId = "OpenAI.Codex_2p2nqsd0c76g0!App";
+    private const string CodexPackageFamily = "OpenAI.Codex_2p2nqsd0c76g0";
+    private const string CodexAppId = CodexPackageFamily + "!App";
+    private const string WatcherName = @"Local\CodexWhaleIntroWatcher";
+    private const string WatcherStopName = @"Local\CodexWhaleIntroWatcherStop";
+    private const uint QueryLimitedInformation = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetPackageFamilyName(IntPtr process, ref uint length, StringBuilder name);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
 
     [STAThread]
     private static int Main(string[] args)
     {
         bool preview = args.Length == 1 && args[0] == "--preview";
-        if (args.Length > 0 && !preview)
+        if (args.Length == 1)
+        {
+            switch (args[0])
+            {
+                case "--watch":
+                    return WatchNativeLaunches();
+                case "--stop-watcher":
+                    return StopWatcher();
+                case "--check-native":
+                    return IsCodexRunning() ? 0 : 1;
+            }
+        }
+
+        if (args.Length != 0 && !preview)
             return 2;
+
+        Mutex watcher;
+        if (!preview && Mutex.TryOpenExisting(WatcherName, out watcher))
+        {
+            using (watcher)
+            {
+                if (!IsCodexRunning())
+                {
+                    OpenCodex();
+                    return 0;
+                }
+            }
+        }
 
         bool firstInstance;
         using (var instance = new Mutex(true, @"Local\CodexWhaleIntro", out firstInstance))
@@ -44,6 +85,92 @@ internal static class Launcher
                     OpenCodex();
                 instance.ReleaseMutex();
             }
+        }
+    }
+
+    private static int WatchNativeLaunches()
+    {
+        bool firstInstance;
+        using (var instance = new Mutex(false, WatcherName, out firstInstance))
+        {
+            if (!firstInstance)
+                return 0;
+
+            using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, WatcherStopName))
+            {
+                bool wasRunning = IsCodexRunning();
+                while (!stop.WaitOne(250))
+                {
+                    bool running = IsCodexRunning();
+                    if (running && !wasRunning)
+                        PlayFromWatcher();
+
+                    wasRunning = running;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static int StopWatcher()
+    {
+        EventWaitHandle stop;
+        if (EventWaitHandle.TryOpenExisting(WatcherStopName, out stop))
+        {
+            using (stop)
+                stop.Set();
+        }
+        return 0;
+    }
+
+    private static bool IsCodexRunning()
+    {
+        bool found = false;
+        foreach (Process process in Process.GetProcessesByName("ChatGPT"))
+        {
+            using (process)
+            {
+                if (!found)
+                    found = BelongsToCodexPackage(process.Id);
+            }
+        }
+        return found;
+    }
+
+    private static bool BelongsToCodexPackage(int processId)
+    {
+        IntPtr handle = OpenProcess(QueryLimitedInformation, false, processId);
+        if (handle == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var family = new StringBuilder(128);
+            uint length = (uint)family.Capacity;
+            return GetPackageFamilyName(handle, ref length, family) == 0 &&
+                string.Equals(family.ToString(), CodexPackageFamily, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    private static void PlayFromWatcher()
+    {
+        try
+        {
+            using (var current = Process.GetCurrentProcess())
+            using (Process.Start(new ProcessStartInfo(current.MainModule.FileName, "--preview")
+            {
+                UseShellExecute = false
+            }))
+            {
+            }
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine(error);
         }
     }
 

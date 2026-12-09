@@ -11,7 +11,7 @@ codex plugin marketplace add "$PWD"
 codex plugin add codex-whale-intro@codex-whale-local
 ```
 
-双击 `plugins/codex-whale-intro/CodexWhaleIntro.exe` 可先播放片头再打开 Codex。预览用法、构建方法和素材署名见 [插件说明](plugins/codex-whale-intro/README.md)。
+在 Windows 上运行 `powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1`，即可让商店版 Codex 在冷启动时自动播放片头。也可通过独立启动器手动播放。停用方法、预览用法、构建方法和素材署名见 [插件说明](plugins/codex-whale-intro/README.md)。
 
 ## 制作新角色片头
 

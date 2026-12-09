@@ -4,7 +4,15 @@
 
 ## 启动 Codex
 
-在 Windows 双击桌面的「Codex（Saki 启动动画）」或本目录的 `CodexWhaleIntro.exe`。片头播完后会打开本机通过 Microsoft Store 安装的 ChatGPT / Codex。按 `Esc`、空格、回车，或点击画面可提前进入。移动启动器时，请将 `assets` 目录一同移动。
+在本目录运行以下命令，为当前 Windows 用户启用冷启动片头。
+
+```powershell
+powershell.exe -NoProfile -File .\windows\native-startup.ps1
+```
+
+通过开始菜单、任务栏或桌面现有入口启动 Microsoft Store 版 ChatGPT / Codex，监听程序检测到应用从未运行变为运行时，会在独立窗口播放片头。按 `Esc`、空格、回车或点击画面可跳过。应用已在后台运行时，打开窗口按平常方式进入。监听随登录启动，商店应用仍照常更新。
+
+要停用监听及其登录启动项，给安装命令加上 `-Uninstall`。双击 `CodexWhaleIntro.exe` 也可使用手动片头入口。移动插件目录后，从新位置再次运行安装命令以更新启动路径。
 
 ## 安装手动预览插件
 
