@@ -121,6 +121,28 @@ def prepare_idle_breath(grid, pixels):
     return np.stack((dx, dy), axis=-1) * subject[..., None]
 
 
+def idle_hair_amount(seconds):
+    phase = seconds*math.tau/2.65
+    return -0.50*math.sin(phase) + 0.39*(1-math.cos(phase))
+
+
+def prepare_idle_eye(grid, anchor, center):
+    eye_x, eye_y = center[0]*width, center[1]*height
+    region = np.s_[max(0, int(eye_y-67)):min(height, int(eye_y+75)),
+                   max(0, int(eye_x-115)):min(width, int(eye_x+115))]
+    dx = grid[region][..., 0] - eye_x
+    dy = grid[region][..., 1] - eye_y
+    radius = np.sqrt((dx/111)**2 + (dy/72)**2)
+    eyelid_clearance = smooth((dy+37)/16) * smooth((60-dy)/15)
+    iris = (1-smooth((radius-0.60)/0.40)) * eyelid_clearance
+    luma = cv2.cvtColor(anchor[region], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    # Isolate the already painted corneal reflections above the lower amber fibers.
+    right_glint = np.exp(-0.5*(((dx-48)/17)**2 + ((dy+2)/8)**2))
+    left_glint = np.exp(-0.5*(((dx+54)/10)**2 + ((dy+19)/5)**2))
+    reflections = np.maximum(right_glint, left_glint) * smooth((luma-143)/79)
+    return region, iris[..., None]*np.array([-2.8, 0.45], dtype=np.float32), reflections
+
+
 def render(args, work):
     capture = cv2.VideoCapture(str(args.video))
     source_fps = capture.get(cv2.CAP_PROP_FPS)
@@ -180,6 +202,12 @@ def render(args, work):
     if idle_reference is not None:
         idle_grid, idle_flow = prepare_idle_motion(last, source[idle_reference])
         breath_flow = prepare_idle_breath(idle_grid, args.idle_breath) if args.idle_breath else None
+        tip_flow = None
+        if args.idle_hair_lag:
+            tips = smooth((0.62-idle_grid[..., 0]/width)/0.28) * smooth((idle_grid[..., 1]/height-0.50)/0.28)
+            tip_flow = tips[..., None]*idle_flow
+            idle_flow -= tip_flow
+        idle_eye = prepare_idle_eye(idle_grid, last, args.idle_eye) if args.idle_eye else None
 
 
     # Build the lines from the same native first frame used to start playback.
@@ -273,14 +301,26 @@ def render(args, work):
                 return last
             # Continue in the outgoing direction before the loose strands drift back.
             idle_time = t - handoff_at
-            phase = idle_time*math.tau/2.65
-            hair_amount = -0.50*math.sin(phase) + 0.39*(1-math.cos(phase))
-            position = idle_grid - hair_amount*idle_flow
+            position = idle_grid - idle_hair_amount(idle_time)*idle_flow
+            if tip_flow is not None:
+                lag_ramp = max(0.45, 3*args.idle_hair_lag)
+                lag = args.idle_hair_lag*float(smooth(idle_time/lag_ramp))
+                position -= 1.20*idle_hair_amount(idle_time-lag)*tip_flow
             if breath_flow is not None:
                 phase = idle_time*math.tau/3.65
                 phase += 0.23*(1-math.cos(phase))
                 position -= (1-math.cos(phase))/2 * breath_flow
-            return cv2.remap(last, position, None, cv2.INTER_LINEAR,
+            portrait = last
+            if idle_eye is not None:
+                region, gaze_flow, reflections = idle_eye
+                glance_time = idle_time % 5.2
+                focus = float(smooth((glance_time-0.38)/0.70) * smooth((2.55-glance_time)/0.82))
+                position[region] -= focus*gaze_flow
+                phase = idle_time*math.tau/3.65
+                glow = 16*(0.67*math.sin(phase) + 0.22*(1-math.cos(phase)))
+                portrait = last.copy()
+                portrait[region] = np.clip(np.rint(last[region]+glow*reflections[..., None]), 0, 255).astype(np.uint8)
+            return cv2.remap(portrait, position, None, cv2.INTER_LINEAR,
                              borderMode=cv2.BORDER_REFLECT)
         # The scan reveals the live plate while the source is still in its closed-eye hold.
         position = max(0.0, (t - shot_start) * source_fps)
@@ -347,6 +387,10 @@ def main():
     parser.add_argument("--idle-from", type=float, help="Earlier hair motion reference for the idle, in source seconds.")
     parser.add_argument("--idle-breath", type=float, default=0,
                         help="Subtle portrait lift during idle, in output pixels.")
+    parser.add_argument("--idle-eye", type=float, nargs=2, metavar=("X", "Y"),
+                        help="Normalized pupil center for a small focus shift and catchlight variation.")
+    parser.add_argument("--idle-hair-lag", type=float, default=0,
+                        help="Seconds the outer tips lag behind the rest of the idle hair.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -382,8 +426,12 @@ def main():
         parser.error("--idle-from must follow the eye opening.")
     if not math.isfinite(args.idle_breath) or args.idle_breath < 0:
         parser.error("--idle-breath must be a finite, nonnegative pixel distance.")
-    if args.idle_breath and args.idle_from is None:
-        parser.error("--idle-breath requires --idle-from.")
+    if not math.isfinite(args.idle_hair_lag) or args.idle_hair_lag < 0:
+        parser.error("--idle-hair-lag must be a finite, nonnegative time in seconds.")
+    if args.idle_eye and any(not 0 < value < 1 for value in args.idle_eye):
+        parser.error("--idle-eye needs a normalized pupil center inside the frame.")
+    if (args.idle_breath or args.idle_eye or args.idle_hair_lag) and args.idle_from is None:
+        parser.error("Idle breathing, eye motion, and hair lag require --idle-from.")
     if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):
         parser.error("--eye-center needs normalized coordinates between zero and one.")
     args.output.parent.mkdir(parents=True, exist_ok=True)

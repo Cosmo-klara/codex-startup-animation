@@ -41,6 +41,8 @@ For a dynamic wait, pick `--end` just after the settled open pose and use `--idl
 
 If the moving hair leaves the portrait looking stiff, use `--idle-breath` to add a gentle head lift and a slightly fuller neckline movement. Saki uses 5.5 pixels at 1080p. Keep the facial features moving together, the gaze steady, and the background and titles anchored. Check the effect at normal playback size.
 
+For a closer portrait that needs local eye movement, `--idle-eye` takes the normalized pupil center in the last live frame. Confirm that the small iris shift stays within the eyelid opening and the catchlight gain affects existing top reflections. For more motion in the loose ends, use `--idle-hair-lag` to delay them slightly relative to the rest of the hair. Check the returns to the resting pose and avoid rhythmic flashing or a repeated blink.
+
 ## Run the helper
 
 Use Python with `numpy` and `opencv-python-headless`, plus a local FFmpeg build with `drawtext`, `libass`, `libx264`, and AAC. Supply a Windows font directory or use `--fonts-dir` for compatible font files. Example using measured source times from the approved Saki version:
