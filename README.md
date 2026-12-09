@@ -16,3 +16,10 @@ codex plugin add codex-whale-intro@codex-whale-local
 ## 制作新角色片头
 
 从此仓库启动 Codex，调用 `$startup-animation-maker` 并提供人物参考图、动作参考片和目标构图。技能包含首尾帧制作、原速睁眼验收、扫描衔接、文字时间线和插件打包。执行参数和环境要求见 [制作技能](.agents/skills/startup-animation-maker/SKILL.md)。
+
+## 中文文档
+
+- [启动动画制作流程](docs/zh-CN/startup-animation-maker.md)
+- [Saki 的 4 秒生成提示词与实测节奏](docs/zh-CN/saki-video-prompt.md)
+- [Saki 启动动画预览说明](docs/zh-CN/whale-intro-preview.md)
+- [素材许可证中文译文](docs/zh-CN/asset-licenses.md)
