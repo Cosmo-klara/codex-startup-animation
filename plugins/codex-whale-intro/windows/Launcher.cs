@@ -69,18 +69,28 @@ internal static class Launcher
         using (var instance = new Mutex(true, @"Local\CodexWhaleIntro", out firstInstance))
         {
             if (!firstInstance)
+            {
+                if (handoff)
+                    WriteStartupLog("Playback skipped because the player was already running.");
                 return 0;
+            }
 
             try
             {
                 var app = new Application();
                 var splash = new SplashWindow(handoff ? (Func<bool>)IsCodexReady : null);
+                if (handoff)
+                    splash.ContentRendered += delegate { WriteStartupLog("Playback window shown."); };
                 app.Run(splash);
+                if (handoff)
+                    WriteStartupLog(splash.PlaybackFailed ? "Playback failed." : "Playback window closed.");
                 return playbackOnly && splash.PlaybackFailed ? 1 : 0;
             }
             catch (Exception error)
             {
                 Trace.WriteLine(error);
+                if (handoff)
+                    WriteStartupLog("Playback error: " + error.GetType().Name);
                 return playbackOnly ? 1 : 0;
             }
             finally
@@ -102,14 +112,30 @@ internal static class Launcher
 
             using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, WatcherStopName))
             {
-                bool wasRunning = IsCodexRunning();
+                int visibleProcess = FindVisibleCodexProcess(0);
+                int hiddenPolls = 0;
+                WriteStartupLog("Watcher started. Existing visible Codex PID: " + visibleProcess);
                 while (!stop.WaitOne(250))
                 {
-                    bool running = IsCodexRunning();
-                    if (running && !wasRunning)
-                        PlayFromWatcher();
+                    int current = FindVisibleCodexProcess(visibleProcess);
+                    if (current == 0)
+                    {
+                        // Brief window transitions during startup do not start a second intro.
+                        if (visibleProcess != 0 && ++hiddenPolls >= 2)
+                        {
+                            WriteStartupLog("Codex window hidden or closed. PID: " + visibleProcess);
+                            visibleProcess = 0;
+                        }
+                        continue;
+                    }
 
-                    wasRunning = running;
+                    hiddenPolls = 0;
+                    if (current != visibleProcess)
+                    {
+                        WriteStartupLog("Codex window appeared. PID: " + current);
+                        visibleProcess = current;
+                        PlayFromWatcher();
+                    }
                 }
             }
         }
@@ -139,6 +165,30 @@ internal static class Launcher
             }
         }
         return found;
+    }
+
+    private static int FindVisibleCodexProcess(int previousProcess)
+    {
+        int visibleProcess = 0;
+        foreach (Process process in Process.GetProcessesByName("ChatGPT"))
+        {
+            using (process)
+            {
+                if (visibleProcess != 0 && process.Id != previousProcess)
+                    continue;
+
+                try
+                {
+                    if (process.MainWindowHandle != IntPtr.Zero && BelongsToCodexPackage(process.Id))
+                        visibleProcess = process.Id;
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process exited while its window was being queried.
+                }
+            }
+        }
+        return visibleProcess;
     }
 
     private static bool BelongsToCodexPackage(int processId)
@@ -191,12 +241,6 @@ internal static class Launcher
         if (window == null || window.Current.IsOffscreen)
             return false;
 
-        var document = window.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
-        if (document == null || document.Current.IsOffscreen)
-            return false;
-
-        // A window and its Chromium document can exist before the content has rendered.
         var chatOrSignIn = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
             new AndCondition(
@@ -209,10 +253,20 @@ internal static class Launcher
                     new PropertyCondition(AutomationElement.NameProperty, "新建对话"),
                     new PropertyCondition(AutomationElement.NameProperty, "登录"),
                     new PropertyCondition(AutomationElement.NameProperty, "切换模式，当前模式：Codex"))));
-        return document.FindFirst(TreeScope.Descendants,
-            new AndCondition(chatOrSignIn,
-                new PropertyCondition(AutomationElement.IsEnabledProperty, true),
-                new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) != null;
+        var interactive = new AndCondition(chatOrSignIn,
+            new PropertyCondition(AutomationElement.IsEnabledProperty, true),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+        if (window.FindFirst(TreeScope.Descendants, interactive) != null)
+            return true;
+
+        // Chromium can expose the renderer later than the window's initial accessibility tree.
+        var renderer = window.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ClassNameProperty, "Chrome_RenderWidgetHostHWND"));
+        if (renderer == null || renderer.Current.NativeWindowHandle == 0)
+            return false;
+
+        var content = AutomationElement.FromHandle(new IntPtr(renderer.Current.NativeWindowHandle));
+        return content != null && content.FindFirst(TreeScope.Descendants, interactive) != null;
     }
 
     private static void PlayFromWatcher()
@@ -220,14 +274,38 @@ internal static class Launcher
         try
         {
             using (var current = Process.GetCurrentProcess())
-            using (Process.Start(new ProcessStartInfo(current.MainModule.FileName, "--handoff")
+            using (var player = Process.Start(new ProcessStartInfo(current.MainModule.FileName, "--handoff")
             {
                 UseShellExecute = false
             }))
             {
+                WriteStartupLog("Started player. PID: " + (player == null ? "unknown" : player.Id.ToString()));
             }
         }
         catch (Exception error)
+        {
+            Trace.WriteLine(error);
+            WriteStartupLog("Could not start player: " + error.GetType().Name);
+        }
+    }
+
+    internal static void WriteStartupLog(string message)
+    {
+        try
+        {
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CodexWhaleIntro");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "startup.log");
+            if (File.Exists(path) && new FileInfo(path).Length >= 65536)
+                File.WriteAllText(path, string.Empty);
+            File.AppendAllText(path, DateTimeOffset.Now.ToString("o") + " " + message + Environment.NewLine);
+        }
+        catch (IOException error)
+        {
+            Trace.WriteLine(error);
+        }
+        catch (UnauthorizedAccessException error)
         {
             Trace.WriteLine(error);
         }
@@ -400,7 +478,7 @@ internal sealed class SplashWindow : Window
         {
             if (readinessProbe.Status == TaskStatus.RanToCompletion && readinessProbe.Result)
             {
-                ResumeEnding();
+                ResumeEnding(true);
                 return;
             }
             if (readinessProbe.IsFaulted)
@@ -412,7 +490,7 @@ internal sealed class SplashWindow : Window
         {
             if (now >= handoffDeadline.Value)
             {
-                ResumeEnding();
+                ResumeEnding(false);
                 return;
             }
         }
@@ -432,9 +510,10 @@ internal sealed class SplashWindow : Window
         }
     }
 
-    private void ResumeEnding()
+    private void ResumeEnding(bool ready)
     {
         handoffTimer.Stop();
+        Launcher.WriteStartupLog(ready ? "Codex interface detected." : "Codex interface wait timed out.");
         if (!handoffDeadline.HasValue)
             return;
 
