@@ -1,6 +1,6 @@
 # Codex Saki 启动动画
 
-最终版采用 4 秒素材中的睁眼段和已选定的平滑扫描开场。成片包含 Saki 金瞳睁开、`CODEX` 字标掠光、启动状态文字和音效，约 5.15 秒，1920×1080，60 fps。
+当前版采用同一条 4 秒素材中的原速睁眼段。平滑扫描在约 2.19 秒结束，金瞳露出时点亮 `CODEX` 字标。成片约 4.83 秒，1920×1080，60 fps。
 
 ## 启动 Codex
 
@@ -10,7 +10,7 @@
 powershell.exe -NoProfile -File .\windows\native-startup.ps1
 ```
 
-通过开始菜单、任务栏或桌面现有入口启动 Microsoft Store 版 ChatGPT / Codex，监听程序检测到应用从未运行变为运行时，会在独立窗口播放片头。按 `Esc`、空格、回车或点击画面可跳过。应用已在后台运行时，打开窗口按平常方式进入。监听随登录启动，商店应用仍照常更新。
+通过开始菜单、任务栏或桌面现有入口启动 Microsoft Store 版 ChatGPT / Codex，监听程序检测到应用从未运行变为运行时，会在独立窗口播放片头。如果 Codex 界面还在加载，影片会停在淡出前的画面，等检测到输入框等可交互控件，再继续淡出。最长额外等待 10 秒。按 `Esc`、空格、回车或点击画面可随时跳过。应用已在后台运行时，打开窗口按平常方式进入。监听随登录启动，商店应用仍照常更新。
 
 要停用监听及其登录启动项，给安装命令加上 `-Uninstall`。双击 `CodexWhaleIntro.exe` 也可使用手动片头入口。移动插件目录后，从新位置再次运行安装命令以更新启动路径。
 
@@ -28,6 +28,8 @@ codex plugin add codex-whale-intro@codex-whale-local
 ## 素材与构建
 
 角色段使用 Wan 2.2 从 Saki 闭眼和睁眼关键帧生成的原速视频。开场扫描从模型视频首帧开始，覆盖原片闭眼段的大部分。睁眼稳定后，以剪辑点的同一帧停留并淡出。音效沿用参考素材，`assets` 附上游授权声明和署名。
+
+用制作技能的合成脚本复现当前节奏时，角色段入点设为 `--lead 1.39`，扫描结束设为 `--scan-end 2.19`。原片使用 `--eye-onset 1.0 --closed-until 0.9375 --end 2.375`。
 
 - 演示与时间范围。[黑色大肥鱼启动，0:27](https://www.bilibili.com/video/BV1wspE6EE8b/?t=27)
 - LeeRolling 集成的参考素材。[2K 音频来源](https://github.com/LeeRolling/dsh-boot-suite/tree/5aa5cde893e7abc0fe4e38fde6eeb176da580cb9/templates/whale-girl-scan)

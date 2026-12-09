@@ -10,4 +10,4 @@ A single continuous, locked-off 4-second extreme close-up matching the supplied 
 
 ## Observed result and edit
 
-In the actual source, the iris began to show around 1.0 s. The visible gold area reached about 90% of its settled size around 1.38 s. The source also had subtle motion in the head and hair. For the approved intro, the shot starts at 1.70 s on the composite timeline and uses source motion at its original speed up to the exclusive out-point of 2.375 s. The title sweep follows the measured iris reveal. Measure the same cues again for each new generation.
+In the actual source, the iris began to show around 1.0 s. The visible gold area reached about 90% of its settled size around 1.38 s. The source also had subtle motion in the head and hair. In the original smooth-scan cut, the shot starts at 1.70 s on the composite timeline. In the faster cut shipped in plugin 1.0.4, it starts at 1.39 s and the scan ends at 2.19 s. Both cuts use source motion at its original speed up to the exclusive out-point of 2.375 s. The title sweep follows the measured iris reveal. Measure the same cues again for each new generation.
