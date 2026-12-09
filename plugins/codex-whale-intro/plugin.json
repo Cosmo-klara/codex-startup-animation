@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-whale-intro",
+  "version": "1.0.2",
+  "description": "Preview the Saki startup animation or launch Codex with it on Windows.",
+  "author": {
+    "name": "Codex Whale Intro contributors"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Codex Saki 启动动画",
+        "shortDescription": "在 Windows 播放 Saki 启动动画",
+        "longDescription": "在 Windows 上预览 Saki 睁眼、蓝线扫描和 CODEX 字标点亮的启动动画。通过插件附带的启动器播放片头后进入 Codex。",
+        "category": "Productivity",
+        "defaultPrompt": "预览鲸鱼娘开场动画。"
+      }
+    }
+  }
+}

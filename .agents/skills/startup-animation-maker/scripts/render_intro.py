@@ -1,0 +1,315 @@
+"""Render a Windows Codex intro from a native-speed first/last-frame source."""
+
+import argparse
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+width, height, fps = 1920, 1080, 60
+
+
+def smooth(value):
+    value = np.clip(value, 0, 1)
+    return value * value * (3 - 2 * value)
+
+def blend(first, second, weight):
+    return cv2.addWeighted(first, 1 - weight, second, weight, 0)
+
+def ass_time(seconds):
+    centiseconds = round(seconds * 100)
+    minutes, rem = divmod(centiseconds, 6000)
+    secs, cents = divmod(rem, 100)
+    return f"0:{minutes:02}:{secs:02}.{cents:02}"
+
+def prepare_text_filters(work, fonts_dir, cue, duration):
+    for name in ("consola.ttf", "consolab.ttf", "msyh.ttc", "seguisb.ttf"):
+        shutil.copyfile(fonts_dir / name, work / name)
+    fonts = work / "fonts"
+    fonts.mkdir(exist_ok=True)
+    for name in ("arial.ttf", "arialbi.ttf"):
+        shutil.copyfile(fonts_dir / name, fonts / name)
+
+    outline_start = 1.60
+    outline_end = cue + 0.62
+    outline_duration = round((cue - outline_start)*1000)
+    title = (ASSETS / "title.ass").read_text(encoding="utf-8-sig")
+    title = title.replace("0:00:01.78,0:00:03.69", f"{ass_time(outline_start)},{ass_time(outline_end)}")
+    title = title.replace("0:00:02.86,0:00:07.10", f"{ass_time(cue)},{ass_time(duration+0.10)}")
+    title = title.replace(r"\t(0,1090,", f"\\t(0,{outline_duration},")
+
+    sweep_start = ass_time(cue + 0.035)
+    sweep_end = ass_time(cue + 0.55)
+    for layer, width, paint in (
+        (4, 130, r"\1c&HFFDCC1&\1a&H52&\3c&HFFC890&\3a&H9A&\bord3\blur5"),
+        (5, 49, r"\1c&HFFF8E7&\1a&H2A&\bord0\blur0.9"),
+    ):
+        first_clip = f"\\clip({100-width},390,100,569)"
+        last_clip = f"\\clip(946,390,{946+width},569)"
+        travel = f"\\t(0,485,1,{last_clip})"
+        tags = r"\an5\pos(524,480)" + paint + r"\fad(20,70)" + first_clip + travel
+        title += f"\nDialogue: {layer},{sweep_start},{sweep_end},Title,,0,0,0,,{{{tags}}}CODEX"
+    (work / "saki-continuous.ass").write_text(title, encoding="utf-8")
+
+
+    captions = (
+        ("seguisb.ttf", "Codex", "120", 71, 25, "EDF5FC", 0.00, 0.14),
+        ("consolab.ttf", "AI CODING AGENT", "120", 110, 14, "DFEDF7", 0.02, 0.18),
+        ("consolab.ttf", "WORKSPACE", "61", 195, 15, "DDEAF4", 0.20, 0.18),
+        ("consolab.ttf", "BOOT SEQUENCE", "61", 214, 15, "DDEAF4", 0.45, 0.18),
+        ("consolab.ttf", "DESKTOP", "1855-tw", 69, 15, "E8F5FF", 0.02, 0.18),
+        ("consolab.ttf", "ENVIRONMENT", "1804", 391, 14, "E8F5FF", 0.17, 0.18),
+        ("consolab.ttf", "LOCAL", "1804", 409, 14, "E8F5FF", 0.74, 0.18),
+        ("msyh.ttc", "进 入 工 作 区", "519-tw/2", 575, 30, "DDF3FF", cue, 0.28),
+        ("consolab.ttf", "A I   C O D I N G   W O R K S P A C E", "514-tw/2", 626, 16, "EAF4FF", cue+0.05, 0.30),
+        ("consola.ttf", "> loading workspace...", "155", 705, 16, "79E4D1", cue-0.47, 0.16),
+        ("consola.ttf", "> initializing session...", "155", 729, 16, "79E4D1", cue+0.24, 0.16),
+        ("consolab.ttf", "> ready", "155", 752, 16, "8DF8DD", cue+0.65, 0.13),
+        ("consolab.ttf", "CODEX / LOCAL / READY", "61", 971, 14, "DDEAF4", 0.03, 0.18),
+    )
+    filters = []
+    for i, (font, caption, x, y, size, color, start, fade) in enumerate(captions):
+        filename = f"caption-{i}.txt"
+        (work / filename).write_text(caption, encoding="utf-8")
+        conf = f"fontfile={font}:textfile={filename}:x='{x}':y={y}:fontsize={size}:fontcolor=0x{color}"
+        filters.append(f"drawtext={conf}:alpha='clip((t-{start:.4f})/{fade:.4f},0,1)'")
+    cursor_at = cue + 0.78
+    filters.append(
+        f"drawbox=x=218:y=752:w=8:h=12:color=0x8DF8DD:t=fill:"
+        f"enable='gte(t,{cursor_at:.4f})*lt(mod(t-{cursor_at:.4f},0.88),0.54)'"
+    )
+    filters += ["ass=saki-continuous.ass:fontsdir=fonts",
+                f"fade=t=out:st={duration-0.32:.4f}:d=0.32", "setsar=1"]
+    (work / "intro.filter").write_text(",\n".join(filters), encoding="utf-8")
+
+
+def render(args, work):
+    capture = cv2.VideoCapture(str(args.video))
+    source_fps = capture.get(cv2.CAP_PROP_FPS)
+    if not math.isfinite(source_fps) or source_fps <= 0:
+        capture.release()
+        raise ValueError(f"Cannot read frame rate from {args.video}")
+    decoded = []
+    max_frames = math.ceil(args.end*source_fps-1e-6) if args.end else math.inf
+    try:
+        while len(decoded) < max_frames:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            decoded.append(frame)
+    finally:
+        capture.release()
+    if not decoded or (len(decoded)-1)/source_fps <= args.eye_onset:
+        raise ValueError("The selected video must extend beyond the measured eye-opening onset.")
+    source = [cv2.resize(frame, (width, height), interpolation=cv2.INTER_LANCZOS4) for frame in decoded]
+    closed_until = args.closed_until if args.closed_until is not None else max(0, args.eye_onset - 0.065)
+    closed_interp_end = max(0, min(len(source)-1, math.floor(closed_until*source_fps)))
+    shot_start = args.lead
+    cue = shot_start + args.eye_onset
+    scan_duration = min(args.scan_end, cue - 0.12)
+    if scan_duration <= 0 or cue <= 1.60:
+        raise ValueError("The title cue must be later than 1.60 s and the scan must end before the cue.")
+    # Estimate small closed-eye motion at model resolution for visual interpolation during the scan.
+    flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    h, w = decoded[0].shape[:2]
+    rows, columns = np.mgrid[:h, :w].astype(np.float32)
+    grid = np.stack((columns, rows), axis=-1)
+    grayscale = [cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) for frame in decoded[:closed_interp_end+1]]
+    motion = [
+        (flow.calc(a, b, None), flow.calc(b, a, None))
+        for a, b in zip(grayscale, grayscale[1:])
+    ]
+
+    def closed_frame(index, fraction):
+        forward, backward = motion[index]
+        warp_a = cv2.remap(decoded[index], grid-fraction*forward, None,
+                           cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        warp_b = cv2.remap(decoded[index+1], grid-(1-fraction)*backward, None,
+                           cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        merged = blend(warp_a, warp_b, fraction)
+        return cv2.resize(merged, (width, height), interpolation=cv2.INTER_LANCZOS4)
+    first, last = source[0], source[-1]
+    shot_end = shot_start + len(source)/source_fps
+    frame_count = round((shot_end + args.tail)*fps)
+    duration = frame_count/fps
+
+
+    # Build the lines from the same native first frame used to start playback.
+    scan_width, scan_height = width // 2, height // 2
+    small = cv2.resize(first, (scan_width, scan_height), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+    def extract_lines(frame):
+        reduced = cv2.resize(frame, (scan_width, scan_height), interpolation=cv2.INTER_AREA)
+        luminance = cv2.cvtColor(reduced, cv2.COLOR_BGR2GRAY)
+        smoothed = cv2.GaussianBlur(luminance, (0, 0), 0.72)
+        detail = cv2.absdiff(luminance, cv2.GaussianBlur(luminance, (0, 0), 2.35)).astype(np.float32)
+        fine = cv2.Canny(smoothed, 29, 77, L2gradient=True).astype(np.float32) / 255
+        ridges = np.clip((detail - 2.0) / 31.0, 0, 1)
+        lines = np.clip(fine * 0.60 + ridges * 0.57, 0, 1)
+        return lines, cv2.GaussianBlur(lines, (0, 0), 1.9)
+
+    scan_count = min(len(source), max(1, int((scan_duration - shot_start) * source_fps) + 2))
+    source_lines = [extract_lines(frame) for frame in source[:scan_count]]
+
+    y, x = np.mgrid[:scan_height, :scan_width].astype(np.float32)
+    u, v = x / scan_width, y / scan_height
+    face = smooth((u-0.735)/0.077) * smooth((v-0.21)/0.16) * smooth((0.94-v)/0.13)
+    crown = 0.15 + 0.70*v + 0.29*(1-u)
+    side = 0.51 + 0.48*v + 0.19*(1-u) + 0.044*np.sin(13*u + 6*v)
+    lower = 0.72 + 0.32*(1-u) + 0.28*v
+    delay = crown*(1-smooth((v-0.26)/0.26)) + side*smooth((v-0.26)/0.26)
+    lower_weight = smooth((v-0.57)/0.25)
+    delay = delay*(1-lower_weight) + lower*lower_weight
+    face_delay = 0.91 + 0.23*(1-v) + 0.17*(1-u)
+    delay = cv2.GaussianBlur(delay*(1-face) + face_delay*face, (0, 0), 7.5)
+
+    # A few curved traces cross the shaded cheek as the closed eyelid is scanned.
+    mesh = np.zeros_like(gray)
+    xs = np.arange(728, scan_width, 4)
+    for row in (186, 210, 237, 268, 303, 344, 388, 434):
+        ys = row + 0.0010*(xs-890)**2 + 0.075*(xs-816)
+        curve = np.column_stack((xs, ys)).astype(np.int32)
+        cv2.polylines(mesh, [curve], False, 176, 1, cv2.LINE_AA)
+    ys = np.arange(171, 455, 5)
+    for col in (758, 797, 837, 877, 918, 957):
+        xs = col + 0.00073*(ys-270)**2 - 0.16*(ys-270)
+        curve = np.column_stack((xs, ys)).astype(np.int32)
+        cv2.polylines(mesh, [curve], False, 146, 1, cv2.LINE_AA)
+    if args.eye_center is not None:
+        target_x, target_y = args.eye_center
+        offset_x = (target_x - 0.86) * scan_width
+        offset_y = (target_y - 0.48) * scan_height
+        translate = np.float32([[1, 0, offset_x], [0, 1, offset_y]])
+        mesh = cv2.warpAffine(mesh, translate, (scan_width, scan_height))
+    cheek = np.exp(-0.5*(((u-0.923)/0.119)**2 + ((v-0.54)/0.22)**2))
+    skin = smooth((gray.astype(np.float32)-25)/38)
+    mesh_strength = mesh.astype(np.float32)/255 * face * cheek * skin
+    tint = np.array(args.scan_color, np.float32)
+
+
+    # The crown and blue rim fill first. Lower strands and the cheek retain their traced state longer.
+    texture_start = 0.99 + 0.20*smooth((v-0.12)/0.64) + 0.052*(1-u) + 0.14*face
+    difference = texture_start - (delay + 0.14)
+    texture_start = 0.5*(texture_start + delay + 0.14 + np.sqrt(difference**2 + 0.045**2))
+    texture_start = cv2.GaussianBlur(texture_start, (0, 0), 9.0)
+
+    def scan_frame(t, native_frame, native_index, fraction):
+        t *= 1.90 / scan_duration
+        settled = float(smooth((t-1.78)/0.12))
+        fill = smooth((t-texture_start)/0.46)
+        exposure = 0.055*smooth(t/0.38)
+        opacity = settled + (1-settled)*(exposure + (1-exposure)*fill)
+        opacity = cv2.resize(opacity.astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
+        base = np.clip(native_frame.astype(np.float32)*opacity[..., None] + 0.5, 0, 255).astype(np.uint8)
+
+        elapsed = t - delay
+        trace = smooth((elapsed+0.015)/0.26)
+        front = np.exp(-0.5*((elapsed-0.058)/0.088)**2) * smooth((elapsed+0.085)/0.16)
+        lines_a, halo_a = source_lines[native_index]
+        lines_b, halo_b = source_lines[min(native_index+1, scan_count-1)]
+        lines = blend(lines_a, lines_b, fraction)
+        halo = blend(halo_a, halo_b, fraction)
+        line_retention = 1-smooth((t-texture_start-0.045)/0.40)
+        structure = ((0.50*lines+0.15*halo)*trace + (0.62*lines+0.25*halo)*front)*line_retention
+        mesh_retention = 1-smooth((t-texture_start-0.13)/0.39)
+        mesh_progress = smooth((t-face_delay)/0.15)*mesh_retention
+        scan_light = (structure + mesh_strength*mesh_progress*0.38)*(1-settled)
+        scan_light = cv2.resize(scan_light.astype(np.float32), (width, height), interpolation=cv2.INTER_LINEAR)
+        colored = np.clip(scan_light[..., None]*tint, 0, 255).astype(np.uint8)
+        return cv2.add(base, colored)
+
+    def frame(t):
+        if t >= shot_end:
+            return last
+        # The scan reveals the live plate while the source is still in its closed-eye hold.
+        position = max(0.0, (t - shot_start) * source_fps)
+        source_index = min(len(source) - 1, int(position + 1e-6))
+        fraction = max(0.0, position - source_index)
+        native_frame = source[source_index]
+        # Match poses between source frames only while the eye is closed.
+        if source_index < closed_interp_end and fraction > 1e-6:
+            native_frame = closed_frame(source_index, fraction)
+        if t < scan_duration:
+            return scan_frame(t, native_frame, source_index, fraction)
+        return native_frame
+
+
+    prepare_text_filters(work, args.fonts_dir, cue, duration)
+    cmd = [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+           "-thread_queue_size", "32", "-f", "rawvideo", "-pix_fmt", "bgr24",
+           "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0"]
+    if args.audio:
+        cmd += ["-i", str(args.audio), "-map", "0:v:0", "-map", "1:a:0",
+                "-af", f"apad,afade=t=out:st={duration-0.42:.4f}:d=0.42,atrim=duration={duration:.4f}",
+                "-c:a", "aac", "-b:a", "160k"]
+    cmd += ["-filter_script:v", "intro.filter", "-c:v", "libx264", "-preset", "fast",
+            "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            "-t", f"{duration:.4f}", str(args.output)]
+    with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE) as process:
+        for index in range(frame_count):
+            process.stdin.write(frame(index/fps).tobytes())
+        process.stdin.close()
+        if process.wait():
+            raise RuntimeError("FFmpeg export failed")
+    print(f"{args.output} ({frame_count} frames / {duration:.2f} s)")
+
+
+def parse_color(value):
+    value = value.removeprefix("#")
+    if len(value) != 6:
+        raise argparse.ArgumentTypeError("Use an RRGGBB scan color.")
+    try:
+        return [int(value[i:i+2], 16) for i in (4, 2, 0)]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use an RRGGBB scan color.") from error
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--video", type=Path, required=True, help="Native source MP4.")
+    parser.add_argument("--output", type=Path, required=True, help="Export MP4.")
+    parser.add_argument("--eye-onset", type=float, required=True, help="First iris reveal in the source, in seconds.")
+    parser.add_argument("--end", type=float, help="Exclusive source out-point in seconds.")
+    parser.add_argument("--closed-until", type=float, help="Last source time at which closed-eye interpolation is allowed.")
+    parser.add_argument("--lead", type=float, default=1.70, help="Position of source frame zero in the introduction.")
+    parser.add_argument("--scan-end", type=float, default=2.51, help="Time the scan finishes.")
+    parser.add_argument("--tail", type=float, default=1.075, help="Seconds to hold and fade after the source out-point.")
+    parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
+    parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
+    parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
+    parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or absolute path.")
+    parser.add_argument("--fonts-dir", type=Path, default=Path(os.environ.get("WINDIR", "C:/Windows"))/"Fonts")
+    parser.add_argument("--force", action="store_true", help="Replace the named output.")
+    args = parser.parse_args()
+    for attr in ("video", "output", "audio", "fonts_dir"):
+        path = getattr(args, attr)
+        if path:
+            setattr(args, attr, path.resolve())
+    args.ffmpeg = shutil.which(args.ffmpeg)
+    if not args.ffmpeg:
+        parser.error("FFmpeg was not found. Supply --ffmpeg with its executable path.")
+    if args.output in {args.video, args.audio}:
+        parser.error("The output path must differ from the inputs.")
+    if args.output.exists() and not args.force:
+        parser.error("Output already exists. Choose a different path or specify --force.")
+    if args.eye_onset < 0 or args.lead < 0 or args.tail < 0.42:
+        parser.error("Set valid lead, onset and tail times. Tail must be at least 0.42 s.")
+    if args.closed_until is not None and not 0 <= args.closed_until <= args.eye_onset:
+        parser.error("--closed-until must be between zero and --eye-onset.")
+    if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):
+        parser.error("--eye-center needs normalized coordinates between zero and one.")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    cv2.setNumThreads(3)
+    with tempfile.TemporaryDirectory(prefix="codex-intro-") as scratch:
+        render(args, Path(scratch))
+
+
+if __name__ == "__main__":
+    main()

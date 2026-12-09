@@ -1,0 +1,15 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Title,Arial,162,&H00F4EBDF,&H00FFFFFF,&H007DB3E5,&H00000000,-1,-1,0,0,114,100,12,0,1,1.6,0,5,0,0,0,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+Dialogue: 1,0:00:01.78,0:00:03.69,Title,,0,0,0,,{\an5\pos(524,480)\1a&HFF&\3c&HF5CE9B&\bord1.7\blur0.55\fad(160,370)\clip(126,394,140,565)\t(0,1090,1,\clip(126,394,927,565))}CODEX
+Dialogue: 2,0:00:02.86,0:00:07.10,Title,,0,0,0,,{\an5\pos(524,480)\1a&HFF&\3a&H60&\3c&HFFAC56&\bord8\blur16\fad(870,0)}CODEX
+Dialogue: 3,0:00:02.86,0:00:07.10,Title,,0,0,0,,{\an5\pos(524,480)\1c&HFAE9D5&\3c&HF9E8D7&\bord1.0\fad(780,0)}CODEX

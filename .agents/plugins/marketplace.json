@@ -1,0 +1,20 @@
+{
+  "name": "codex-whale-local",
+  "interface": {
+    "displayName": "Codex Saki 启动动画"
+  },
+  "plugins": [
+    {
+      "name": "codex-whale-intro",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-whale-intro"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
