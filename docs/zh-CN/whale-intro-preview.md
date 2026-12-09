@@ -4,4 +4,4 @@
 
 在有 Windows 桌面的本机上，以**英文技能文件所在目录**为起点，找到相对路径 `../../CodexWhaleIntro.exe`。将启动器的绝对路径传给 PowerShell 的 `Start-Process`，并附上 `-ArgumentList '--preview' -WindowStyle Hidden`。播放器会在独立窗口中打开，可以按 `Esc` 或点击画面关闭。
 
-如果当前环境没有 Windows 桌面，可以在支持视频播放的环境中打开插件随附的 `intro.mp4`。 [片头视频](../../plugins/codex-whale-intro/assets/intro.mp4)
+如果当前环境没有 Windows 桌面，可以在支持视频播放的环境中打开插件随附的 `intro.mp4`。直接打开文件会播出完整的待机段。 [片头视频](../../plugins/codex-whale-intro/assets/intro.mp4)

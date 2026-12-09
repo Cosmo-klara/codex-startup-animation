@@ -1,6 +1,6 @@
 # Codex Saki 启动动画
 
-仓库包含 Windows 片头插件和从参考图制作新角色片头的 Codex 技能。插件使用 Saki 保守修复版立绘运动素材，沿用加快开场的平滑扫描。成片约 4.83 秒，1080p / 60 fps。
+仓库包含 Windows 片头插件和从参考图制作新角色片头的 Codex 技能。插件使用 Saki 的 Wan 3.0 三秒原片，沿用加快开场的平滑扫描。正常播放约 4.94 秒，1080p / 60 fps。
 
 ## 使用插件
 
@@ -11,7 +11,7 @@ codex plugin marketplace add "$PWD"
 codex plugin add codex-whale-intro@codex-whale-local
 ```
 
-在 Windows 上运行 `powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1`，即可让商店版 Codex 在冷启动时自动播放片头。如果影片先播到片尾，播放器会在淡出前短暂等候 Codex 界面。也可通过独立启动器手动播放。停用方法、预览用法、构建方法和素材署名见 [插件说明](plugins/codex-whale-intro/README.md)。
+在 Windows 上运行 `powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1`，即可让商店版 Codex 在冷启动时自动播放片头。片尾可以保持发丝微动，等 Codex 界面就绪后淡出。也可通过独立启动器手动播放。停用方法、预览用法、构建方法和素材署名见 [插件说明](plugins/codex-whale-intro/README.md)。
 
 ## 制作新角色片头
 

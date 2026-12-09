@@ -139,6 +139,10 @@ def render(args, work):
         return cv2.resize(merged, (width, height), interpolation=cv2.INTER_LANCZOS4)
     first, last = source[0], source[-1]
     shot_end = shot_start + len(source)/source_fps
+    handoff_at = math.ceil(shot_end*fps-1e-6)/fps
+    idle_start = args.idle_from * source_fps if args.idle_from is not None else None
+    if idle_start is not None and idle_start >= len(source)-1:
+        raise ValueError("The idle segment needs multiple frames before the source out-point.")
     frame_count = round((shot_end + args.tail)*fps)
     duration = frame_count/fps
 
@@ -230,7 +234,13 @@ def render(args, work):
 
     def frame(t):
         if t >= shot_end:
-            return last
+            if idle_start is None or t <= handoff_at:
+                return last
+            # Start on the last live frame and gently reverse the already settled motion.
+            phase = (t - handoff_at)*math.tau/2.4
+            position = len(source)-1 - (len(source)-1-idle_start)*(1-math.cos(phase))/2
+            index = min(int(position), len(source)-2)
+            return blend(source[index], source[index+1], position-index)
         # The scan reveals the live plate while the source is still in its closed-eye hold.
         position = max(0.0, (t - shot_start) * source_fps)
         source_index = min(len(source) - 1, int(position + 1e-6))
@@ -249,8 +259,12 @@ def render(args, work):
            "-thread_queue_size", "32", "-f", "rawvideo", "-pix_fmt", "bgr24",
            "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0"]
     if args.audio:
+        audio_end = handoff_at if idle_start is not None else duration
+        audio_filter = f"apad,afade=t=out:st={audio_end-0.42:.4f}:d=0.42,atrim=duration={audio_end:.4f}"
+        if idle_start is not None:
+            audio_filter += ",apad"
         cmd += ["-i", str(args.audio), "-map", "0:v:0", "-map", "1:a:0",
-                "-af", f"apad,afade=t=out:st={duration-0.42:.4f}:d=0.42,atrim=duration={duration:.4f}",
+                "-af", audio_filter,
                 "-c:a", "aac", "-b:a", "160k"]
     cmd += ["-filter_script:v", "intro.filter", "-c:v", "libx264", "-preset", "fast",
             "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
@@ -261,6 +275,10 @@ def render(args, work):
         process.stdin.close()
         if process.wait():
             raise RuntimeError("FFmpeg export failed")
+    if idle_start is not None:
+        args.handoff_marker.write_text(f"{round(handoff_at*1000)}\n", encoding="ascii")
+    elif args.force:
+        args.handoff_marker.unlink(missing_ok=True)
     print(f"{args.output} ({frame_count} frames / {duration:.2f} s)")
 
 
@@ -284,6 +302,7 @@ def main():
     parser.add_argument("--lead", type=float, default=1.70, help="Position of source frame zero in the introduction.")
     parser.add_argument("--scan-end", type=float, default=2.51, help="Time the scan finishes.")
     parser.add_argument("--tail", type=float, default=1.075, help="Seconds to hold and fade after the source out-point.")
+    parser.add_argument("--idle-from", type=float, help="Start of settled motion to repeat in the tail, in source seconds.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -302,6 +321,9 @@ def main():
         parser.error("The output path must differ from the inputs.")
     if args.output.exists() and not args.force:
         parser.error("Output already exists. Choose a different path or specify --force.")
+    args.handoff_marker = args.output.with_suffix(".handoff-ms.txt")
+    if args.handoff_marker.exists() and not args.force:
+        parser.error("The handoff marker already exists. Choose a different path or specify --force.")
     if not all(math.isfinite(getattr(args, name)) for name in ("eye_onset", "lead", "scan_end", "tail")):
         parser.error("Timeline settings must be finite seconds.")
     if args.end is not None and (not math.isfinite(args.end) or args.end <= args.eye_onset):
@@ -310,6 +332,8 @@ def main():
         parser.error("Set valid lead, onset and tail times. Tail must be at least 0.42 s.")
     if args.closed_until is not None and not 0 <= args.closed_until <= args.eye_onset:
         parser.error("--closed-until must be between zero and --eye-onset.")
+    if args.idle_from is not None and (not math.isfinite(args.idle_from) or args.idle_from <= args.eye_onset):
+        parser.error("--idle-from must follow the eye opening.")
     if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):
         parser.error("--eye-center needs normalized coordinates between zero and one.")
     args.output.parent.mkdir(parents=True, exist_ok=True)

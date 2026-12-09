@@ -383,6 +383,7 @@ internal static class Launcher
 internal sealed class SplashWindow : Window
 {
     private static readonly TimeSpan SkipFade = TimeSpan.FromMilliseconds(160);
+    private static readonly TimeSpan HandoffFade = TimeSpan.FromMilliseconds(360);
     private static readonly TimeSpan MediaLoadTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan PlaybackGracePeriod = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan EndingReserve = TimeSpan.FromMilliseconds(480);
@@ -399,6 +400,8 @@ internal sealed class SplashWindow : Window
     private TimeSpan? mediaDuration;
     private TimeSpan? holdPosition;
     private TimeSpan? handoffDeadline;
+    private bool dynamicHandoff;
+    private bool interfaceReady;
     private bool finishing;
 
     public bool PlaybackFailed { get; private set; }
@@ -461,10 +464,10 @@ internal sealed class SplashWindow : Window
             if (key.Key == Key.Escape || key.Key == Key.Space || key.Key == Key.Enter)
             {
                 key.Handled = true;
-                Finish();
+                Finish(SkipFade);
             }
         };
-        PreviewMouseLeftButtonDown += delegate { Finish(); };
+        PreviewMouseLeftButtonDown += delegate { Finish(SkipFade); };
         Closed += delegate
         {
             watchdog.Stop();
@@ -482,15 +485,37 @@ internal sealed class SplashWindow : Window
         }
 
         watchdog.Start();
-        if (checkReady != null)
+        holdPosition = ReadHandoffPosition(path);
+        dynamicHandoff = holdPosition.HasValue;
+        if (checkReady != null && !dynamicHandoff)
             mediaDuration = ReadMediaDuration(path);
         video.Source = new Uri(path);
         video.Play();
-        if (checkReady != null)
+        if (checkReady != null || dynamicHandoff)
         {
             elapsed.Start();
             handoffTimer.Start();
         }
+    }
+
+    private static TimeSpan? ReadHandoffPosition(string path)
+    {
+        string marker = Path.ChangeExtension(path, ".handoff-ms.txt");
+        try
+        {
+            int milliseconds;
+            if (File.Exists(marker) && int.TryParse(File.ReadAllText(marker), out milliseconds) && milliseconds > 0)
+                return TimeSpan.FromMilliseconds(milliseconds);
+        }
+        catch (IOException error)
+        {
+            Trace.WriteLine(error);
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            Trace.WriteLine(error);
+        }
+        return null;
     }
 
     private static TimeSpan? ReadMediaDuration(string path)
@@ -520,7 +545,7 @@ internal sealed class SplashWindow : Window
         {
             TimeSpan duration = mediaDuration ?? video.NaturalDuration.TimeSpan;
             watchdog.Interval = duration + PlaybackGracePeriod;
-            if (checkReady != null && duration > EndingReserve)
+            if (checkReady != null && !dynamicHandoff && duration > EndingReserve)
                 holdPosition = duration - EndingReserve;
         }
         watchdog.Start();
@@ -531,33 +556,53 @@ internal sealed class SplashWindow : Window
         TimeSpan now = elapsed.Elapsed;
         if (readinessProbe != null && readinessProbe.IsCompleted)
         {
-            if (readinessProbe.Status == TaskStatus.RanToCompletion && readinessProbe.Result)
-            {
-                ResumeEnding(true);
-                return;
-            }
-            if (readinessProbe.IsFaulted)
-                Trace.WriteLine(readinessProbe.Exception);
+            Task<bool> completedProbe = readinessProbe;
             readinessProbe = null;
+            if (completedProbe.IsFaulted)
+                Trace.WriteLine(completedProbe.Exception);
+            if (completedProbe.Status == TaskStatus.RanToCompletion && completedProbe.Result)
+            {
+                interfaceReady = true;
+                Launcher.WriteStartupLog("Codex interface detected.");
+                if (!dynamicHandoff || handoffDeadline.HasValue)
+                {
+                    ResumeEnding();
+                    return;
+                }
+            }
         }
 
         if (handoffDeadline.HasValue)
         {
             if (now >= handoffDeadline.Value)
             {
-                ResumeEnding(false);
+                Launcher.WriteStartupLog("Codex interface wait timed out.");
+                ResumeEnding();
                 return;
             }
         }
         else if (holdPosition.HasValue && video.Position >= holdPosition.Value)
         {
-            watchdog.Stop();
-            video.Pause();
+            if (dynamicHandoff && (checkReady == null || interfaceReady))
+            {
+                Finish(HandoffFade);
+                return;
+            }
+            if (dynamicHandoff)
+            {
+                // The rest of this video is a continuous idle section. Keep the decoder running.
+                Launcher.WriteStartupLog("Playing idle motion while waiting for Codex.");
+            }
+            else
+            {
+                watchdog.Stop();
+                video.Pause();
+            }
             waitNotice.Visibility = Visibility.Visible;
             handoffDeadline = now + MaximumHandoffWait;
         }
 
-        if (readinessProbe == null && now >= nextProbe)
+        if (checkReady != null && !interfaceReady && readinessProbe == null && now >= nextProbe)
         {
             // The other app's UI Automation provider can take time to answer.
             readinessProbe = Task.Run(checkReady);
@@ -565,10 +610,14 @@ internal sealed class SplashWindow : Window
         }
     }
 
-    private void ResumeEnding(bool ready)
+    private void ResumeEnding()
     {
+        if (dynamicHandoff)
+        {
+            Finish(HandoffFade);
+            return;
+        }
         handoffTimer.Stop();
-        Launcher.WriteStartupLog(ready ? "Codex interface detected." : "Codex interface wait timed out.");
         if (!handoffDeadline.HasValue)
             return;
 
@@ -578,7 +627,7 @@ internal sealed class SplashWindow : Window
         video.Play();
     }
 
-    private void Finish()
+    private void Finish(TimeSpan fadeDuration)
     {
         if (finishing)
             return;
@@ -587,11 +636,11 @@ internal sealed class SplashWindow : Window
         watchdog.Stop();
         handoffTimer.Stop();
         waitNotice.Visibility = Visibility.Collapsed;
-        var fade = new DoubleAnimation(0, new Duration(SkipFade));
+        var fade = new DoubleAnimation(0, new Duration(fadeDuration));
         fade.Completed += delegate { Close(); };
         video.BeginAnimation(OpacityProperty, fade);
         video.BeginAnimation(MediaElement.VolumeProperty,
-            new DoubleAnimation(0, new Duration(SkipFade)));
+            new DoubleAnimation(0, new Duration(fadeDuration)));
     }
 
     private void FailPlayback()

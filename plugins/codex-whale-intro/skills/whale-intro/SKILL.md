@@ -11,4 +11,4 @@ skill's own directory. Pass its absolute path to `Start-Process` with
 plays in a separate window and can be dismissed with Escape or a click.
 
 On hosts without a Windows desktop, point the user to `../../assets/intro.mp4`
-in the plugin directory for playback.
+in the plugin directory. The packaged video includes the full waiting section.
