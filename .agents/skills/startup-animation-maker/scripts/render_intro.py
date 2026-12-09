@@ -109,6 +109,18 @@ def prepare_idle_motion(anchor, motion_reference):
     return np.stack((columns, rows), axis=-1), flow * strength[..., None]
 
 
+def prepare_idle_breath(grid, pixels):
+    columns, rows = grid[..., 0], grid[..., 1]
+    x, y = columns / width, rows / height
+    subject = smooth((x-0.15)/0.40)
+    roll = math.radians(pixels * 0.035)
+    # The face moves as one piece. A slightly larger lift at the neckline gives the pose depth.
+    collar = smooth((y-0.72)/0.23) * smooth((x-0.68)/0.20)
+    dx = pixels*0.24 + roll*(rows-height*0.92)
+    dy = -pixels*(1+0.24*collar) - roll*(columns-width*0.94)
+    return np.stack((dx, dy), axis=-1) * subject[..., None]
+
+
 def render(args, work):
     capture = cv2.VideoCapture(str(args.video))
     source_fps = capture.get(cv2.CAP_PROP_FPS)
@@ -167,6 +179,7 @@ def render(args, work):
         raise ValueError("The title cue must precede the end of the live portrait.")
     if idle_reference is not None:
         idle_grid, idle_flow = prepare_idle_motion(last, source[idle_reference])
+        breath_flow = prepare_idle_breath(idle_grid, args.idle_breath) if args.idle_breath else None
 
 
     # Build the lines from the same native first frame used to start playback.
@@ -259,9 +272,15 @@ def render(args, work):
             if idle_reference is None or t <= handoff_at:
                 return last
             # Continue in the outgoing direction before the loose strands drift back.
-            phase = (t - handoff_at)*math.tau/2.65
-            amount = -0.50*math.sin(phase) + 0.39*(1-math.cos(phase))
-            return cv2.remap(last, idle_grid - amount*idle_flow, None, cv2.INTER_LINEAR,
+            idle_time = t - handoff_at
+            phase = idle_time*math.tau/2.65
+            hair_amount = -0.50*math.sin(phase) + 0.39*(1-math.cos(phase))
+            position = idle_grid - hair_amount*idle_flow
+            if breath_flow is not None:
+                phase = idle_time*math.tau/3.65
+                phase += 0.23*(1-math.cos(phase))
+                position -= (1-math.cos(phase))/2 * breath_flow
+            return cv2.remap(last, position, None, cv2.INTER_LINEAR,
                              borderMode=cv2.BORDER_REFLECT)
         # The scan reveals the live plate while the source is still in its closed-eye hold.
         position = max(0.0, (t - shot_start) * source_fps)
@@ -326,6 +345,8 @@ def main():
     parser.add_argument("--scan-end", type=float, default=2.51, help="Time the scan finishes.")
     parser.add_argument("--tail", type=float, default=1.075, help="Seconds to hold and fade after the source out-point.")
     parser.add_argument("--idle-from", type=float, help="Earlier hair motion reference for the idle, in source seconds.")
+    parser.add_argument("--idle-breath", type=float, default=0,
+                        help="Subtle portrait lift during idle, in output pixels.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -359,6 +380,10 @@ def main():
         parser.error("--closed-until must be between zero and --eye-onset.")
     if args.idle_from is not None and (not math.isfinite(args.idle_from) or args.idle_from <= args.eye_onset):
         parser.error("--idle-from must follow the eye opening.")
+    if not math.isfinite(args.idle_breath) or args.idle_breath < 0:
+        parser.error("--idle-breath must be a finite, nonnegative pixel distance.")
+    if args.idle_breath and args.idle_from is None:
+        parser.error("--idle-breath requires --idle-from.")
     if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):
         parser.error("--eye-center needs normalized coordinates between zero and one.")
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -39,6 +39,8 @@ Saki's approved conservative source pairs the 832×480 Wan take with its 3744×2
 
 For a dynamic wait, pick `--end` just after the settled open pose and use `--idle-from` to select an earlier frame with useful loose hair movement. Use `--tail 11` for the launcher's ten-second wait and fade. The helper uses the last live frame as the anchor and applies the measured hair movement within a feathered area at the left of the right-edge portrait. The tail is silent. Check the transition and loop with the actual artwork, including whether the face and gaze stay stable. Package the matching `.handoff-ms.txt` beside the MP4. Check immediate readiness, delayed readiness, timeout, and skip.
 
+If the moving hair leaves the portrait looking stiff, use `--idle-breath` to add a gentle head lift and a slightly fuller neckline movement. Saki uses 5.5 pixels at 1080p. Keep the facial features moving together, the gaze steady, and the background and titles anchored. Check the effect at normal playback size.
+
 ## Run the helper
 
 Use Python with `numpy` and `opencv-python-headless`, plus a local FFmpeg build with `drawtext`, `libass`, `libx264`, and AAC. Supply a Windows font directory or use `--fonts-dir` for compatible font files. Example using measured source times from the approved Saki version:
