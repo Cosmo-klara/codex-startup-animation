@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-whale-intro",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Preview the Saki startup animation and optionally play it when Microsoft Store Codex starts on Windows.",
   "author": {
     "name": "Codex Whale Intro contributors"

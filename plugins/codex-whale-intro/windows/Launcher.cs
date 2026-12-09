@@ -20,6 +20,26 @@ internal static class Launcher
     private const string WatcherName = @"Local\CodexWhaleIntroWatcher";
     private const string WatcherStopName = @"Local\CodexWhaleIntroWatcherStop";
     private const uint QueryLimitedInformation = 0x1000;
+    private const uint ForegroundEvent = 0x0003;
+    private const uint WindowShownEvent = 0x8002;
+    private const uint SkipOwnProcess = 0x0002;
+    private const uint RootWindow = 2;
+
+    private delegate void WindowEvent(IntPtr hook, uint kind, IntPtr window,
+        int objectId, int childId, uint thread, uint eventTime);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module,
+        WindowEvent callback, uint process, uint thread, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hook);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
@@ -65,6 +85,11 @@ internal static class Launcher
             }
         }
 
+        return RunPlayer(playbackOnly, handoff);
+    }
+
+    private static int RunPlayer(bool playbackOnly, bool handoff)
+    {
         bool firstInstance;
         using (var instance = new Mutex(true, @"Local\CodexWhaleIntro", out firstInstance))
         {
@@ -112,30 +137,44 @@ internal static class Launcher
 
             using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, WatcherStopName))
             {
-                int visibleProcess = FindVisibleCodexProcess(0);
-                int hiddenPolls = 0;
-                WriteStartupLog("Watcher started. Existing visible Codex PID: " + visibleProcess);
-                while (!stop.WaitOne(250))
+                // Processes that were already alive when the watcher started are warm launches.
+                DateTime latestStart = DateTime.UtcNow;
+                WindowEvent onWindow = delegate(IntPtr hook, uint kind, IntPtr window,
+                    int objectId, int childId, uint thread, uint eventTime)
                 {
-                    int current = FindVisibleCodexProcess(visibleProcess);
-                    if (current == 0)
-                    {
-                        // Brief window transitions during startup do not start a second intro.
-                        if (visibleProcess != 0 && ++hiddenPolls >= 2)
-                        {
-                            WriteStartupLog("Codex window hidden or closed. PID: " + visibleProcess);
-                            visibleProcess = 0;
-                        }
-                        continue;
-                    }
+                    if (objectId == 0 && childId == 0)
+                        ObserveApplicationWindow(window, ref latestStart);
+                };
 
-                    hiddenPolls = 0;
-                    if (current != visibleProcess)
-                    {
-                        WriteStartupLog("Codex window appeared. PID: " + current);
-                        visibleProcess = current;
-                        PlayFromWatcher();
-                    }
+                IntPtr shown = SetWinEventHook(WindowShownEvent, WindowShownEvent, IntPtr.Zero,
+                    onWindow, 0, 0, SkipOwnProcess);
+                IntPtr foreground = SetWinEventHook(ForegroundEvent, ForegroundEvent, IntPtr.Zero,
+                    onWindow, 0, 0, SkipOwnProcess);
+                if (shown == IntPtr.Zero && foreground == IntPtr.Zero)
+                {
+                    WriteStartupLog("Could not listen for Windows events: " + Marshal.GetLastWin32Error());
+                    return 1;
+                }
+
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                var stopRequest = ThreadPool.RegisterWaitForSingleObject(stop, delegate
+                {
+                    dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+                }, null, Timeout.Infinite, true);
+
+                try
+                {
+                    WriteStartupLog("Watcher started. Listening for new Codex processes.");
+                    Dispatcher.Run();
+                }
+                finally
+                {
+                    stopRequest.Unregister(null);
+                    if (shown != IntPtr.Zero)
+                        UnhookWinEvent(shown);
+                    if (foreground != IntPtr.Zero)
+                        UnhookWinEvent(foreground);
+                    GC.KeepAlive(onWindow);
                 }
             }
         }
@@ -167,28 +206,44 @@ internal static class Launcher
         return found;
     }
 
-    private static int FindVisibleCodexProcess(int previousProcess)
+    private static void ObserveApplicationWindow(IntPtr window, ref DateTime latestStart)
     {
-        int visibleProcess = 0;
-        foreach (Process process in Process.GetProcessesByName("ChatGPT"))
-        {
-            using (process)
-            {
-                if (visibleProcess != 0 && process.Id != previousProcess)
-                    continue;
+        if (window == IntPtr.Zero || GetAncestor(window, RootWindow) != window)
+            return;
 
-                try
-                {
-                    if (process.MainWindowHandle != IntPtr.Zero && BelongsToCodexPackage(process.Id))
-                        visibleProcess = process.Id;
-                }
-                catch (InvalidOperationException)
-                {
-                    // The process exited while its window was being queried.
-                }
+        uint processId;
+        if (GetWindowThreadProcessId(window, out processId) == 0 || processId == 0)
+            return;
+
+        try
+        {
+            using (var process = Process.GetProcessById((int)processId))
+            {
+                if (!string.Equals(process.ProcessName, "ChatGPT", StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                DateTime started = process.StartTime.ToUniversalTime();
+                if (started <= latestStart || process.MainWindowHandle != window ||
+                    !BelongsToCodexPackage(process.Id))
+                    return;
+
+                latestStart = started;
+                WriteStartupLog("New Codex process opened its main window. PID: " + processId);
+                PlayFromWatcher();
             }
         }
-        return visibleProcess;
+        catch (ArgumentException)
+        {
+            // The target process already exited.
+        }
+        catch (InvalidOperationException)
+        {
+            // The window or process changed while being inspected.
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Protected system windows are outside the watcher scope.
+        }
     }
 
     private static bool BelongsToCodexPackage(int processId)
