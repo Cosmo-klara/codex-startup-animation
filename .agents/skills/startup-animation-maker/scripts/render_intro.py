@@ -3,6 +3,7 @@
 import argparse
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -140,7 +141,139 @@ def prepare_idle_eye(grid, anchor, center):
     right_glint = np.exp(-0.5*(((dx-48)/17)**2 + ((dy+2)/8)**2))
     left_glint = np.exp(-0.5*(((dx+54)/10)**2 + ((dy+19)/5)**2))
     reflections = np.maximum(right_glint, left_glint) * smooth((luma-143)/79)
-    return region, iris[..., None]*np.array([-2.8, 0.45], dtype=np.float32), reflections
+    return region, iris[..., None]*np.array([-2.8, 0.45], dtype=np.float32), reflections, iris
+
+# ---- Lifelike idle: blinks from the real eyelid frames, saccades, pupil hippus, organic head motion ----
+BLINKS = ((2.90, 0.0), (7.40, 0.05))  # (idle seconds, lowest lid height)
+FIXATIONS = ((0.00, 0.0, 0.0), (0.75, -2.6, 0.5), (2.60, 1.2, -0.5), (4.40, -1.6, 0.9),
+             (6.50, 2.2, 0.2), (8.20, -2.4, -0.3), (10.0, 0.0, 0.0))  # (idle seconds, dx, dy) content shift in pixels
+
+
+def prepare_blink(source, last, eye, source_fps, closed_at, open_at, levels=16):
+    """Eyelid look-up table: crops of the real source frames between closed and open, matched to the last frame."""
+    ex, ey = eye[0]*width, eye[1]*height
+    x0, x1 = max(0, int(ex-300)), min(width, int(ex+260))
+    y0, y1 = max(0, int(ey-150)), min(height, int(ey+140))
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+    r = np.sqrt(((xx-ex+30)/290)**2 + ((yy-ey+5)/135)**2)
+    mask = (1-smooth((r-0.60)/0.40)).astype(np.float32)[..., None]
+    ring = (r > 0.75) & (r < 1.0)
+    last_region = last[y0:y1, x0:x1].astype(np.float32)
+    last_gray = cv2.cvtColor(last[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    window = cv2.createHanningWindow(last_gray.shape[::-1], cv2.CV_32F)
+    crops = []
+    for level in range(levels):
+        if level == levels-1:
+            crops.append(last_region)
+            continue
+        position = (closed_at + (open_at-closed_at)*level/(levels-1)) * source_fps
+        i0 = min(len(source)-1, int(position))
+        i1 = min(len(source)-1, i0+1)
+        fraction = position - i0
+        crop = (source[i0][y0:y1, x0:x1].astype(np.float32)*(1-fraction) +
+                source[i1][y0:y1, x0:x1].astype(np.float32)*fraction)
+        gray = cv2.cvtColor(np.clip(crop, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        (sx, sy), _ = cv2.phaseCorrelate(last_gray, gray, window)
+        if abs(sx) < 3 and abs(sy) < 3:
+            crop = cv2.warpAffine(crop, np.float32([[1, 0, -sx], [0, 1, -sy]]), (x1-x0, y1-y0), borderMode=cv2.BORDER_REFLECT)
+        crop = crop + (last_region[ring].mean(axis=0) - crop[ring].mean(axis=0))
+        crops.append(crop)
+    return dict(box=(y0, y1, x0, x1), mask=mask, crops=crops, last_region=last_region)
+
+
+def prepare_life(source, last, grid, args, source_fps):
+    columns, rows = grid[..., 0], grid[..., 1]
+    x, y = columns/width, rows/height
+    luma = cv2.cvtColor(last, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return dict(
+        columns=columns, rows=rows, x=x, y=y,
+        subject=smooth((x-0.15)/0.40),
+        lower=0.25 + 0.75*smooth((y-0.22)/0.55),
+        collar=smooth((y-0.72)/0.23) * smooth((x-0.68)/0.20),
+        hair=smooth((luma-85)/95) * (1-smooth((x-0.70)/0.06)),
+        blink=prepare_blink(source, last, args.idle_eye, source_fps, args.blink_range[0], args.blink_range[1]))
+
+
+def lid_height(t):
+    height_now = 1.0
+    for start, lowest in BLINKS:
+        dt = t - start
+        if dt < 0:
+            continue
+        close, hold, reopen = 0.13, 0.04, 0.30
+        if dt < close:
+            value = 1 - (1-lowest)*(dt/close)**2
+        elif dt < close+hold:
+            value = lowest
+        elif dt < close+hold+reopen:
+            value = lowest + (1-lowest)*float(smooth((dt-close-hold)/reopen))
+        else:
+            continue
+        height_now = min(height_now, value)
+    return height_now
+
+
+def gaze_shift(t):
+    index = max(i for i, f in enumerate(FIXATIONS) if f[0] <= t)
+    _, gx, gy = FIXATIONS[index]
+    if index:
+        _, px, py = FIXATIONS[index-1]
+        w = float(smooth((t-FIXATIONS[index][0])/0.07))
+        gx, gy = px + (gx-px)*w, py + (gy-py)*w
+    # Microtremor keeps a held gaze from looking painted on.
+    gx += 0.22*math.sin(t*math.tau*6.3) + 0.14*math.sin(t*math.tau*9.1 + 1.0)
+    gy += 0.16*math.sin(t*math.tau*7.2 + 2.0)
+    return gx, gy
+
+
+def life_frame(life, last, position, t, idle_eye, args):
+    strength = args.idle_life
+    y0, y1, x0, x1 = life["blink"]["box"]
+    lid = lid_height(t)
+    portrait = last
+    if lid < 0.999:
+        crops = life["blink"]["crops"]
+        level = lid*(len(crops)-1)
+        low, high = int(level), min(int(level)+1, len(crops)-1)
+        crop = crops[low]*(1-(level-low)) + crops[high]*(level-low)
+        mask = life["blink"]["mask"]
+        portrait = last.copy()
+        portrait[y0:y1, x0:x1] = np.clip(life["blink"]["last_region"]*(1-mask) + crop*mask, 0, 255).astype(np.uint8)
+    region, _, reflections, iris = idle_eye
+    # Catchlight shimmer fades while the lid covers it.
+    phase = t*math.tau/3.65
+    glow = 16*(0.67*math.sin(phase) + 0.22*(1-math.cos(phase))) * float(smooth((lid-0.85)/0.15))
+    if portrait is last:
+        portrait = last.copy()
+    portrait[region] = np.clip(np.rint(portrait[region] + glow*reflections[..., None]), 0, 255).astype(np.uint8)
+    # Gaze: quick saccades between fixations. The pupil also breathes in size (hippus).
+    gx, gy = gaze_shift(t)
+    position[region] -= iris[..., None]*np.array([gx, gy], dtype=np.float32)
+    eye_x, eye_y = args.idle_eye[0]*width, args.idle_eye[1]*height
+    vx, vy = life["columns"][region] - eye_x, life["rows"][region] - eye_y
+    pupil = np.exp(-(vx**2 + vy**2)/(2*20.0**2))
+    hippus = 0.05*math.sin(t*math.tau/2.7) + 0.03*math.sin(t*math.tau/1.3 + 1.0)
+    position[region][..., 0] -= 0  # keep view semantic; apply below
+    position[region] -= (hippus*pupil)[..., None]*np.stack((vx, vy), axis=-1)
+    # Head: breathing deforms top to bottom, drift and tiny roll are never periodic, a blink dips the head slightly.
+    breath = t*math.tau/4.1 + 0.35*math.sin(t*math.tau/13)
+    breath += 0.23*(1-math.cos(breath))
+    inhale = (1-math.cos(breath))/2
+    amount = args.idle_breath*strength
+    dx = amount*0.18*inhale*life["lower"]
+    dy = -amount*inhale*(0.3 + 0.7*life["lower"] + 0.35*life["collar"]) + 0.9*strength*(1-lid)*life["lower"]
+    dx = dx + 1.6*strength*(0.6*math.sin(0.61*t+0.4) + 0.4*math.sin(1.07*t+2.1))
+    dy = dy + 1.1*strength*(0.6*math.sin(0.47*t+1.3) + 0.4*math.sin(0.93*t+0.2))
+    roll = 0.0016*strength*math.sin(0.38*t+0.9) + 0.0009*strength*math.sin(0.83*t)
+    dx = dx - roll*(life["rows"]-height*0.95)
+    dy = dy + roll*(life["columns"]-width*0.90)
+    position[..., 0] -= dx*life["subject"]
+    position[..., 1] -= dy*life["subject"]
+    out = cv2.remap(portrait, position, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    # Rim-light shimmer travels along the bright strands and the whole frame breathes in exposure.
+    wave = np.sin(math.tau*(t/2.2 - 1.3*(life["x"] + 0.6*life["y"])))
+    gain = 1 + strength*(0.07*life["hair"]*wave + 0.015*inhale)
+    return np.clip(out.astype(np.float32)*gain[..., None], 0, 255).astype(np.uint8)
 
 
 def render(args, work):
@@ -208,6 +341,7 @@ def render(args, work):
             tip_flow = tips[..., None]*idle_flow
             idle_flow -= tip_flow
         idle_eye = prepare_idle_eye(idle_grid, last, args.idle_eye) if args.idle_eye else None
+        life = prepare_life(source, last, idle_grid, args, source_fps) if args.idle_life else None
 
 
     # Build the lines from the same native first frame used to start playback.
@@ -306,13 +440,15 @@ def render(args, work):
                 lag_ramp = max(0.45, 3*args.idle_hair_lag)
                 lag = args.idle_hair_lag*float(smooth(idle_time/lag_ramp))
                 position -= 1.20*idle_hair_amount(idle_time-lag)*tip_flow
+            if life is not None:
+                return life_frame(life, last, position, idle_time, idle_eye, args)
             if breath_flow is not None:
                 phase = idle_time*math.tau/3.65
                 phase += 0.23*(1-math.cos(phase))
                 position -= (1-math.cos(phase))/2 * breath_flow
             portrait = last
             if idle_eye is not None:
-                region, gaze_flow, reflections = idle_eye
+                region, gaze_flow, reflections, _iris = idle_eye
                 glance_time = idle_time % 5.2
                 focus = float(smooth((glance_time-0.38)/0.70) * smooth((2.55-glance_time)/0.82))
                 position[region] -= focus*gaze_flow
@@ -347,7 +483,11 @@ def render(args, work):
         cmd += ["-i", str(args.audio), "-map", "0:v:0", "-map", "1:a:0",
                 "-af", audio_filter,
                 "-c:a", "aac", "-b:a", "160k"]
-    cmd += ["-filter_script:v", "intro.filter", "-c:v", "libx264", "-preset", "fast",
+    # FFmpeg 7 removed -filter_script in favor of -/filter.
+    version = subprocess.run([args.ffmpeg, "-version"], capture_output=True, text=True).stdout
+    match = re.search(r"version\s+n?(\d+)", version)
+    script_option = "-/filter:v" if match and int(match.group(1)) >= 7 else "-filter_script:v"
+    cmd += [script_option, "intro.filter", "-c:v", "libx264", "-preset", "fast",
             "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             "-t", f"{duration:.4f}", str(args.output)]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE) as process:
@@ -391,6 +531,10 @@ def main():
                         help="Normalized pupil center for a small focus shift and catchlight variation.")
     parser.add_argument("--idle-hair-lag", type=float, default=0,
                         help="Seconds the outer tips lag behind the rest of the idle hair.")
+    parser.add_argument("--idle-life", type=float, default=0,
+                        help="Strength of lifelike idle: real-eyelid blinks, saccades, pupil hippus, organic head motion (1 = standard).")
+    parser.add_argument("--blink-range", type=float, nargs=2, default=(0.55, 2.30), metavar=("CLOSED", "OPEN"),
+                        help="Source seconds with the eye fully closed and fully open, used as the eyelid lookup for blinks.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -430,6 +574,8 @@ def main():
         parser.error("--idle-hair-lag must be a finite, nonnegative time in seconds.")
     if args.idle_eye and any(not 0 < value < 1 for value in args.idle_eye):
         parser.error("--idle-eye needs a normalized pupil center inside the frame.")
+    if args.idle_life and (args.idle_from is None or not args.idle_eye):
+        parser.error("--idle-life requires --idle-from and --idle-eye.")
     if (args.idle_breath or args.idle_eye or args.idle_hair_lag) and args.idle_from is None:
         parser.error("Idle breathing, eye motion, and hair lag require --idle-from.")
     if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):

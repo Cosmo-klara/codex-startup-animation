@@ -43,6 +43,10 @@ If the moving hair leaves the portrait looking stiff, use `--idle-breath` to add
 
 For a closer portrait that needs local eye movement, `--idle-eye` takes the normalized pupil center in the last live frame. Confirm that the small iris shift stays within the eyelid opening and the catchlight gain affects existing top reflections. For more motion in the loose ends, use `--idle-hair-lag` to delay them slightly relative to the rest of the hair. Check the returns to the resting pose and avoid rhythmic flashing or a repeated blink.
 
+Use `--idle-life 1.0` for the approved Saki idle. It requires `--idle-from` and `--idle-eye`. The blinks use actual eyelid frames from the model source. `--blink-range CLOSED OPEN` selects a fully closed frame and a fully open frame in source seconds, with defaults of `0.55 2.30`. The renderer aligns and color-matches the eyelid crops before feathering them into the open portrait. Review the eye area at closure and reopening, including the nearby skin and catchlights.
+
+`BLINKS` in the renderer controls the start times and minimum lid opening. `FIXATIONS` controls gaze timing and offsets. These times are relative to idle entry. Keep Saki's approved sparse, slow blinks at idle times `2.90` and `7.40` seconds, with `0.13` seconds to close, `0.04` seconds closed, and `0.30` seconds to reopen. Adjust the tables for a new character or at the user's request.
+
 ## Run the helper
 
 Use Python with `numpy` and `opencv-python-headless`, plus a local FFmpeg build with `drawtext`, `libass`, `libx264`, and AAC. Supply a Windows font directory or use `--fonts-dir` for compatible font files. Example using measured source times from the approved Saki version:
