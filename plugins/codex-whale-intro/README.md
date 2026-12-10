@@ -33,7 +33,9 @@ codex plugin add codex-whale-intro@codex-whale-local
 
 角色段使用 Wan 3.0 的原速视频。开场扫描从模型视频首帧开始。待机从最后一张使用的源帧接入。头部和领口随呼吸起伏，角膜原有高光轻微明暗变化，虹膜缓慢移开一点再回正。外侧发梢稍晚回落。待机预先写入同一个视频。`assets/intro.handoff-ms.txt` 指明播放器接管淡出和等待的位置。音效在进入待机前淡出，`assets` 附上游授权声明和署名。
 
-用制作技能的合成脚本复现当前版本时，使用 `--lead 1.64 --scan-end 2.19 --eye-onset 0.75 --title-cue 2.98 --closed-until 0.633333333 --end 2.90 --idle-from 2.43 --idle-breath 5.5 --idle-eye 0.86875 0.45370 --idle-hair-lag 0.19 --tail 11 --idle-life 1.0`。
+待机开始时沿用原片末尾的运动方向，让头部起伏逐渐接上。两次眨眼分别从待机第 2.90 秒和第 7.40 秒开始，眼睑闭合 0.32 秒、停留 0.04 秒、重新睁开 0.42 秒。眉毛和眼睑使用同一源帧，眼周皮肤的位移和明暗变化经过局部减弱。
+
+用制作技能的合成脚本复现当前版本时，以修整过脸颊轮廓的 1080p 三秒原片作为 `--video`，使用 `--lead 1.64 --scan-end 2.19 --eye-onset 0.75 --title-cue 2.98 --closed-until 0.633333333 --end 2.90 --idle-from 2.43 --idle-breath 9 --idle-eye 0.86875 0.45370 --idle-hair-lag 0.19 --tail 11 --idle-life 1.0 --blink-range 0.55 2.866666667`。
 
 - 演示与时间范围。[黑色大肥鱼启动，0:27](https://www.bilibili.com/video/BV1wspE6EE8b/?t=27)
 - LeeRolling 集成的参考素材。[2K 音频来源](https://github.com/LeeRolling/dsh-boot-suite/tree/5aa5cde893e7abc0fe4e38fde6eeb176da580cb9/templates/whale-girl-scan)
