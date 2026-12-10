@@ -50,5 +50,3 @@ codex plugin add codex-whale-intro@codex-whale-local
 - 感谢 **LeeRolling** 提供扫描睁眼的创作参考和集成模板。Saki 片头音效取自其中的 2K 原片音轨。 [原视频 0:27](https://www.bilibili.com/video/BV1wspE6EE8b/?t=27) · [dsh-boot-suite](https://github.com/LeeRolling/dsh-boot-suite) · [2K 模板素材说明](https://github.com/LeeRolling/dsh-boot-suite/blob/5aa5cde893e7abc0fe4e38fde6eeb176da580cb9/templates/whale-girl-scan/NOTICE.md)
 - 感谢 **NativeDog1** 的片库收录并分发原始参考片段。模板说明中，原始动画的创作者仍待确认。 [dsh-boot-animation](https://github.com/NativeDog1/dsh-boot-animation) · [上游 BSD-3-Clause 声明](plugins/codex-whale-intro/assets/LICENSE-NATIVEDOG1.txt)
 - 感谢 **1catmint1** 制作参考片段的 8K 超分版。 [dsh-boot-animation-8k](https://github.com/1catmint1/dsh-boot-animation-8k) · [上游 BSD-3-Clause 声明](plugins/codex-whale-intro/assets/LICENSE-1CATMINT1.txt)
-
-仓库附有上游素材的 BSD-3-Clause 声明。目前仓库尚未设定项目整体许可证。片头音效的原作者和单独授权条款仍待核实。 [LeeRolling 的许可与致谢](https://github.com/LeeRolling/dsh-boot-suite#许可与致谢)
