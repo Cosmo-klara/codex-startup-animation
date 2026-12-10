@@ -144,81 +144,43 @@ def prepare_idle_eye(grid, anchor, center):
     return region, iris[..., None]*np.array([-2.8, 0.45], dtype=np.float32), reflections, iris
 
 # ---- Lifelike idle: blinks from the real eyelid frames, saccades, pupil hippus, organic head motion ----
-BLINKS = ((2.90, 0.0), (7.40, 0.05))  # (idle seconds, lowest lid height)
+BLINKS = ((2.90, 0.40), (7.40, 0.43))  # (idle seconds, lowest lid height)
 FIXATIONS = ((0.00, 0.0, 0.0), (0.75, -2.6, 0.5), (2.60, 1.2, -0.5), (4.40, -1.6, 0.9),
              (6.50, 2.2, 0.2), (8.20, -2.4, -0.3), (10.0, 0.0, 0.0))  # (idle seconds, dx, dy) content shift in pixels
 
 
-def prepare_blink(source, last, eye, source_fps, closed_at, open_at):
-    """Eyelid look-up table: crops of the real source frames between closed and open, matched to the last frame."""
+def prepare_blink(source, last, eye, source_fps, closed_at, open_at, skip_times):
+    """Color-match model eyelid poses inside a narrow, feathered patch."""
     ex, ey = eye[0]*width, eye[1]*height
-    x0, x1 = max(0, int(ex-470)), min(width, int(ex+310))
-    y0, y1 = max(0, int(ey-263)), min(height, int(ey+180))
+    x0, x1 = max(0, int(ex-224)), min(width, int(ex+215))
+    y0, y1 = max(0, int(ey-115)), min(height, int(ey+82))
     yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-    # Replace the visible brow and both lash lines in the same pose. Feather above the brow.
-    horizontal = smooth((xx-ex+470)/130) * smooth((ex+310-xx)/65)
-    vertical = smooth((yy-ey+263)/69) * smooth((ey+180-yy)/67)
+    horizontal = smooth((xx-ex+224)/48) * smooth((ex+215-xx)/42)
+    # The open upper lashes reach above the lid crease. Keep that silhouette inside the feather.
+    lash_top = ey-112 + 10*smooth((ex-145-xx)/70) + 7*smooth((xx-ex-130)/65)
+    vertical = smooth((yy-lash_top)/22) * smooth((ey+82-yy)/22)
     opacity = (horizontal * vertical).astype(np.float32)
     ring = (opacity > 0.15) & (opacity < 0.55)
     last_region = last[y0:y1, x0:x1].astype(np.float32)
-    last_gray = cv2.cvtColor(last[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
-    window = cv2.createHanningWindow(last_gray.shape[::-1], cv2.CV_32F)
-    local_x, local_y = xx-x0, yy-y0
-    # Stabilize the skin above and below the lids while leaving the brow, lashes and iris intact.
-    upper_skin = smooth((yy-ey+129)/20) * smooth((ey-77-yy)/24)
-    lower_skin = smooth((yy-ey-69)/35) * smooth((ey+170-yy)/40)
-    cheek_width = smooth((xx-ex+270)/105) * smooth((ex+270-xx)/95)
-    skin_weight = np.maximum(upper_skin, lower_skin)*cheek_width
-    half_size = ((x1-x0)//2, (y1-y0)//2)
-    reference_gray = cv2.resize(last_gray, half_size, interpolation=cv2.INTER_AREA).astype(np.uint8)
-    skin_flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    brow_top, brow_bottom = int(ey-175)-y0, int(ey-123)-y0
-    brow_left, brow_right = max(0, int(ex-113)-x0), min(x1-x0, int(ex+112)-x0)
-    brow_search = 32
-    if brow_top >= brow_search and brow_bottom+brow_search <= y1-y0 and brow_right-brow_left >= 16:
-        brow_reference = last_gray[brow_top:brow_bottom, brow_left:brow_right]
-        brow_weight = (smooth((xx-ex+300)/139) * smooth((ex+289-xx)/127) *
-                       smooth((yy-ey+263)/80) * smooth((ey-34-yy)/86))
-    else:
-        brow_reference = None
+    last_color = last_region[ring].mean(axis=0)
+    anchor_gray = cv2.cvtColor(last_region, cv2.COLOR_BGR2GRAY)
+    window = cv2.createHanningWindow(anchor_gray.shape[::-1], cv2.CV_32F)
+    # Register on the stable perimeter so the moving eye does not pull the alignment.
+    window *= 1-opacity
+
     crops = []
+    skipped = {round(seconds*source_fps) for seconds in skip_times}
     first_index = min(round(closed_at*source_fps), len(source)-2)
     open_index = min(round(open_at*source_fps), len(source)-1)
     for index in range(first_index, open_index):
+        if index in skipped:
+            continue
         crop = source[index][y0:y1, x0:x1].astype(np.float32)
-        gray = cv2.cvtColor(np.clip(crop, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
-        (sx, sy), _ = cv2.phaseCorrelate(last_gray, gray, window)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        (sx, sy), _ = cv2.phaseCorrelate(anchor_gray, gray, window)
         if abs(sx) < 3 and abs(sy) < 3:
             crop = cv2.warpAffine(crop, np.float32([[1, 0, -sx], [0, 1, -sy]]), (x1-x0, y1-y0), borderMode=cv2.BORDER_REFLECT)
-        if brow_reference is not None:
-            current_brow = cv2.cvtColor(
-                crop[brow_top-brow_search:brow_bottom+brow_search, brow_left:brow_right],
-                cv2.COLOR_BGR2GRAY)
-            scores = cv2.matchTemplate(current_brow, brow_reference, cv2.TM_CCOEFF_NORMED)[:, 0]
-            peak = int(np.argmax(scores))
-            if scores[peak] >= 0.60:
-                shift = float(peak-brow_search)
-                if 0 < peak < len(scores)-1:
-                    left, center, right = scores[peak-1:peak+2]
-                    curvature = left-2*center+right
-                    if curvature < -1e-6:
-                        shift += float(0.5*(left-right)/curvature)
-                # Retain part of the measured source motion by remapping the brow in one layer.
-                crop = cv2.remap(crop, local_x, local_y+0.55*shift*brow_weight, None,
-                                 cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        crop = crop + (last_region[ring].mean(axis=0) - crop[ring].mean(axis=0))
-        crop_gray = cv2.cvtColor(np.clip(crop, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
-        sample_gray = cv2.resize(crop_gray, half_size, interpolation=cv2.INTER_AREA)
-        displacement = cv2.resize(skin_flow.calc(reference_gray, sample_gray, None)*2,
-                                  (x1-x0, y1-y0), interpolation=cv2.INTER_LINEAR)
-        displacement = cv2.GaussianBlur(displacement, (0, 0), 9)
-        displacement = np.clip(displacement*0.50, -5, 5)*skin_weight[..., None]
-        crop = cv2.remap(crop, local_x+displacement[..., 0], local_y+displacement[..., 1],
-                         None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        # Ease the low-frequency shading shift without mixing fine lash or skin detail.
-        shading = cv2.GaussianBlur(last_region-crop, (0, 0), 12)
-        crop += skin_weight[..., None]*0.45*np.clip(shading, -18, 18)
-        crops.append(crop)
+        crops.append(crop + last_color - crop[ring].mean(axis=0))
     crops.append(last_region)
     return dict(box=(y0, y1, x0, x1), mask=opacity[..., None], crops=crops,
                 last_region=last_region)
@@ -234,22 +196,21 @@ def prepare_life(source, last, grid, args, source_fps):
         lower=0.25 + 0.75*smooth((y-0.22)/0.55),
         collar=smooth((y-0.72)/0.23) * smooth((x-0.68)/0.20),
         hair=smooth((luma-85)/95) * (1-smooth((x-0.70)/0.06)),
-        blink=prepare_blink(source, last, args.idle_eye, source_fps, args.blink_range[0], args.blink_range[1]))
+        blink=prepare_blink(source, last, args.idle_eye, source_fps, *args.blink_range,
+                            skip_times=args.blink_skip))
 
 
-def lid_height(t, close=0.32, reopen=0.42, close_curve=smooth):
+def lid_height(t):
     height_now = 1.0
+    close, reopen = 0.30, 0.60
     for start, lowest in BLINKS:
         dt = t - start
         if dt < 0:
             continue
-        hold = 0.04
         if dt < close:
-            value = 1 - (1-lowest)*float(close_curve(dt/close))
-        elif dt < close+hold:
-            value = lowest
-        elif dt < close+hold+reopen:
-            value = lowest + (1-lowest)*float(smooth((dt-close-hold)/reopen))
+            value = 1 - (1-lowest)*float(smooth(dt/close))
+        elif dt < close+reopen:
+            value = lowest + (1-lowest)*float(smooth((dt-close)/reopen))
         else:
             continue
         height_now = min(height_now, value)
@@ -278,7 +239,7 @@ def life_frame(life, last, position, t, idle_eye, args):
     if lid < 0.999:
         blink = life["blink"]
         crops = blink["crops"]
-        # Use one source pose per frame so the anchor brow cannot bleed through.
+        # Use a single eyelid pose. The brow and cheek come from the anchor.
         crop = crops[round(lid*(len(crops)-1))]
         mask = blink["mask"]
         portrait = last.copy()
@@ -299,14 +260,13 @@ def life_frame(life, last, position, t, idle_eye, args):
     pupil = np.exp(-(vx**2 + vy**2)/(2*20.0**2))
     hippus = 0.05*math.sin(t*math.tau/2.7) + 0.03*math.sin(t*math.tau/1.3 + 1.0)
     position[region] -= gaze_weight*(hippus*pupil)[..., None]*np.stack((vx, vy), axis=-1)
-    # Head: breathing deforms top to bottom, drift and tiny roll are never periodic, a blink dips the head slightly.
+    # Run the breathing, drift and roll independently of the eyelids.
     breath = t*math.tau/4.1 + 0.35*math.sin(t*math.tau/13)
     breath += 0.23*(1-math.cos(breath))
     inhale = (1-math.cos(breath))/2
     amount = args.idle_breath*strength
     dx = amount*0.32*inhale
-    nod_lid = lid_height(t, close=0.13, reopen=0.30, close_curve=lambda phase: phase**2)
-    dy = -amount*inhale*(0.74 + 0.26*life["lower"] + 0.26*life["collar"]) + 1.5*strength*(1-nod_lid)*life["lower"]
+    dy = -amount*inhale*(0.74 + 0.26*life["lower"] + 0.26*life["collar"])
     dx = dx + 2.2*strength*(0.6*math.sin(0.61*t+0.4) + 0.4*math.sin(1.07*t+2.1))
     dy = dy + 1.4*strength*(0.6*math.sin(0.47*t+1.3) + 0.4*math.sin(0.93*t+0.2))
     roll = 0.0034*strength*math.sin(0.38*t+0.9) + 0.0012*strength*math.sin(0.83*t)
@@ -589,7 +549,9 @@ def main():
     parser.add_argument("--idle-life", type=float, default=0,
                         help="Strength of lifelike idle: real-eyelid blinks, saccades, pupil hippus, organic head motion (1 = standard).")
     parser.add_argument("--blink-range", type=float, nargs=2, default=(0.55, 2.30), metavar=("CLOSED", "OPEN"),
-                        help="Source seconds with the eye fully closed and fully open, used as the eyelid lookup for blinks.")
+                        help="Less-open and fully open source times for the blink lookup.")
+    parser.add_argument("--blink-skip", type=float, nargs="+", default=(), metavar="SECOND",
+                        help="Source frame times to omit from the blink lookup.")
     parser.add_argument("--eye-center", type=float, nargs=2, metavar=("X", "Y"), help="Normalized center of the visible eye for grid placement.")
     parser.add_argument("--scan-color", type=parse_color, default="52ADE8", help="Scan RGB hex, default 52ADE8.")
     parser.add_argument("--audio", type=Path, help="Optional existing cue or clip with an audio stream.")
@@ -634,6 +596,8 @@ def main():
     closed_at, open_at = args.blink_range
     if not all(map(math.isfinite, args.blink_range)) or not 0 <= closed_at < open_at:
         parser.error("--blink-range requires increasing, nonnegative source times.")
+    if any(not math.isfinite(t) or not closed_at <= t < open_at for t in args.blink_skip):
+        parser.error("--blink-skip times must be inside the blink source range.")
     if (args.idle_breath or args.idle_eye or args.idle_hair_lag) and args.idle_from is None:
         parser.error("Idle breathing, eye motion, and hair lag require --idle-from.")
     if args.eye_center and any(not 0 <= value <= 1 for value in args.eye_center):

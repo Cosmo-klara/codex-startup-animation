@@ -443,7 +443,7 @@ internal sealed class SplashWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
         AllowsTransparency = true;
-        Background = Brushes.Black;
+        Background = new SolidColorBrush(Color.FromRgb(6, 12, 22));
         Rect workArea = SystemParameters.WorkArea;
         Left = workArea.Left;
         Top = workArea.Top;
@@ -454,12 +454,13 @@ internal sealed class SplashWindow : Window
 
         video = new MediaElement
         {
-            Stretch = Stretch.Uniform,
             LoadedBehavior = MediaState.Manual,
             UnloadedBehavior = MediaState.Close,
             ScrubbingEnabled = true
         };
         Content = video;
+        UpdateStretch();
+        SizeChanged += delegate { UpdateStretch(); };
 
         watchdog = new DispatcherTimer { Interval = MediaLoadTimeout };
         watchdog.Tick += delegate { FailPlayback(); };
@@ -484,6 +485,14 @@ internal sealed class SplashWindow : Window
             watchdog.Stop();
             handoffTimer.Stop();
         };
+    }
+
+    private void UpdateStretch()
+    {
+        double aspect = ActualHeight > 0 ? ActualWidth / ActualHeight : Width / Height;
+        video.Stretch = aspect >= 16.0 / 9.0 && aspect <= 2.05
+            ? Stretch.UniformToFill
+            : Stretch.Uniform;
     }
 
     private void StartVideo(object sender, RoutedEventArgs args)
@@ -639,7 +648,10 @@ internal sealed class SplashWindow : Window
             return;
 
         if (WindowBounds.Move(new WindowInteropHelper(this).Handle, bounds))
+        {
             splashBounds = bounds;
+            UpdateStretch();
+        }
     }
 
     private void ResumeEnding()
