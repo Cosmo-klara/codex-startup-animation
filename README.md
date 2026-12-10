@@ -1,44 +1,48 @@
-# Codex Saki 启动动画
+# Codex Saki Startup Animation
 
-仓库包含 Windows 片头插件和从参考图制作新角色片头的 Codex 技能。插件使用 Saki 的 Wan 3.0 三秒原片，沿用加快开场的平滑扫描。正常播放约 4.91 秒，1080p / 60 fps。
+[简体中文](README.zh-CN.md)
 
-## 让 Codex 安装
+A community-made startup animation for the Microsoft Store edition of Codex on Windows. It opens with a scan, followed by Saki opening her eye and the CODEX wordmark lighting up. The animation is 1080p at 60 fps and normally takes about five seconds. If Codex is still loading, Saki stays in motion until the window is ready or the wait limit is reached.
 
-需要在 Windows 上使用 Microsoft Store 版 Codex，并让本机的 Codex 可以运行 Git 和 PowerShell。将下面整段复制到 Codex 聊天：
+## Ask Codex to install it
+
+Open a Codex chat on the Windows PC where you want the animation and paste this prompt.
 
 ```text
-请在这台 Windows 电脑上安装 Codex Saki 启动动画，并启用原生 Codex 冷启动时自动播放。
+Install the Codex Saki Startup Animation on this Windows PC and enable automatic playback when the Microsoft Store edition of Codex starts.
 
-1. 从 https://github.com/Cosmo-klara/codex-startup-animation.git 获取 main 分支，放在会长期保留的本地目录。如果已有同一仓库，优先使用现有副本并更新，保留我的本地改动。如果访问受限，告诉我需要用有权限的 GitHub 账号登录。
-2. 在仓库根目录用 PowerShell 运行：
+1. Get the main branch of https://github.com/Cosmo-klara/codex-startup-animation.git in a permanent local directory. If this repository is already cloned, reuse it and preserve my local changes.
+2. From the repository root, run these commands in PowerShell:
    codex plugin marketplace add "$PWD"
    codex plugin add codex-whale-intro@codex-whale-local
-   如果已注册指向同一目录的 codex-whale-local，直接执行第二条。
-3. 在仓库根目录运行以下命令，为当前 Windows 用户启用自动播放：
+   If codex-whale-local is already registered to the same directory, run only the second command.
+3. Enable automatic playback for the current Windows user:
    powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1
-4. 检查插件安装结果，确认脚本输出监听已启用和启动快捷方式路径。告诉我安装版本和仓库路径。保留当前 Codex 会话运行。
+4. Verify the installed plugin version, that the watcher is running, and where its Startup shortcut points. Report the version and local repository path. Keep the current Codex session running.
 ```
 
-安装完成后，从托盘完全退出 Codex，再用原来的开始菜单、任务栏或桌面图标打开。Codex 会先最大化，再播放片头，任务栏保持可见。保留仓库目录，因为冷启动监听会从那里运行。
+After installation, quit Codex from the system tray and reopen it from your usual Start menu, taskbar, or desktop shortcut. The launcher maximizes the Codex window and plays the animation inside the display's work area, leaving the taskbar visible. Keep the repository in place because the Startup shortcut points to its launcher.
 
-## 手动安装
+## Install manually
 
-在仓库根目录运行：
+Clone the repository and run the following commands from its root in PowerShell.
 
 ```powershell
 codex plugin marketplace add "$PWD"
 codex plugin add codex-whale-intro@codex-whale-local
+powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1
 ```
 
-在 Windows 上运行 `powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1`，即可让商店版 Codex 在冷启动时自动播放片头。片尾可以保持轻微的呼吸起伏和发丝摆动，等 Codex 界面就绪后淡出。也可通过独立启动器手动播放。停用方法、预览用法、构建方法和素材署名见 [插件说明](plugins/codex-whale-intro/README.md)。
+Ask Codex to “preview the Codex startup animation” for a manual preview. To disable automatic playback, run the last command again with `-Uninstall`. See the [plugin guide](plugins/codex-whale-intro/README.md) for troubleshooting and build instructions.
 
-## 制作新角色片头
+## Make an animation with a different character
 
-从此仓库启动 Codex，调用 `$startup-animation-maker` 并提供人物参考图、动作参考片和目标构图。技能包含首尾帧制作、原速睁眼验收、扫描衔接、文字时间线和插件打包。执行参数和环境要求见 [制作技能](.agents/skills/startup-animation-maker/SKILL.md)。
+Open this repository in Codex and invoke [`$startup-animation-maker`](.agents/skills/startup-animation-maker/SKILL.md) with character references, a motion reference, and your intended framing. The skill covers the first and last frames, reviewing the eye-opening motion at native speed, compositing the scan and wordmark, and packaging the result. Saki's eye-opening shot uses Wan 3.0.
 
-## 中文文档
+## Acknowledgements
 
-- [启动动画制作流程](docs/zh-CN/startup-animation-maker.md)
-- [Saki 的 4 秒生成提示词与实测节奏](docs/zh-CN/saki-video-prompt.md)
-- [Saki 启动动画预览说明](docs/zh-CN/whale-intro-preview.md)
-- [素材许可证中文译文](docs/zh-CN/asset-licenses.md)
+- **LeeRolling** for the project that inspired the scan and eye-opening sequence, and for maintaining the 2K template. The Saki intro uses audio extracted from the clip bundled with that template. [Reference video, starting at 0:27](https://www.bilibili.com/video/BV1wspE6EE8b/?t=27) · [dsh-boot-suite](https://github.com/LeeRolling/dsh-boot-suite) · [2K template credits](https://github.com/LeeRolling/dsh-boot-suite/blob/5aa5cde893e7abc0fe4e38fde6eeb176da580cb9/templates/whale-girl-scan/NOTICE.md)
+- **NativeDog1** for distributing the original reference clip in the upstream clip library. The template credits leave the original animation creator unconfirmed. [dsh-boot-animation](https://github.com/NativeDog1/dsh-boot-animation) · [Upstream BSD-3-Clause notice](plugins/codex-whale-intro/assets/LICENSE-NATIVEDOG1.txt)
+- **1catmint1** for the 8K upscale of the reference clip. [dsh-boot-animation-8k](https://github.com/1catmint1/dsh-boot-animation-8k) · [Upstream BSD-3-Clause notice](plugins/codex-whale-intro/assets/LICENSE-1CATMINT1.txt)
+
+The BSD-3-Clause notices document upstream media terms. This repository currently has no project-wide license. The audio's original creator and separate reuse terms have yet to be verified. [LeeRolling's license and credits](https://github.com/LeeRolling/dsh-boot-suite#许可与致谢)
