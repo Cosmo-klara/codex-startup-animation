@@ -2,7 +2,26 @@
 
 仓库包含 Windows 片头插件和从参考图制作新角色片头的 Codex 技能。插件使用 Saki 的 Wan 3.0 三秒原片，沿用加快开场的平滑扫描。正常播放约 4.91 秒，1080p / 60 fps。
 
-## 使用插件
+## 让 Codex 安装
+
+需要在 Windows 上使用 Microsoft Store 版 Codex，并让本机的 Codex 可以运行 Git 和 PowerShell。将下面整段复制到 Codex 聊天：
+
+```text
+请在这台 Windows 电脑上安装 Codex Saki 启动动画，并启用原生 Codex 冷启动时自动播放。
+
+1. 从 https://github.com/Cosmo-klara/codex-startup-animation.git 获取 main 分支，放在会长期保留的本地目录。如果已有同一仓库，优先使用现有副本并更新，保留我的本地改动。如果访问受限，告诉我需要用有权限的 GitHub 账号登录。
+2. 在仓库根目录用 PowerShell 运行：
+   codex plugin marketplace add "$PWD"
+   codex plugin add codex-whale-intro@codex-whale-local
+   如果已注册指向同一目录的 codex-whale-local，直接执行第二条。
+3. 在仓库根目录运行以下命令，为当前 Windows 用户启用自动播放：
+   powershell.exe -NoProfile -File .\plugins\codex-whale-intro\windows\native-startup.ps1
+4. 检查插件安装结果，确认脚本输出监听已启用和启动快捷方式路径。告诉我安装版本和仓库路径。保留当前 Codex 会话运行。
+```
+
+安装完成后，从托盘完全退出 Codex，再用原来的开始菜单、任务栏或桌面图标打开。Codex 会先最大化，再播放片头，任务栏保持可见。保留仓库目录，因为冷启动监听会从那里运行。
+
+## 手动安装
 
 在仓库根目录运行：
 

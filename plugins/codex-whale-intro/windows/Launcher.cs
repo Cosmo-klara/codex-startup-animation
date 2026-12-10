@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -54,7 +55,18 @@ internal static class Launcher
     private static int Main(string[] args)
     {
         bool preview = args.Length == 1 && args[0] == "--preview";
-        bool handoff = args.Length == 1 && args[0] == "--handoff";
+        bool handoff = args.Length >= 1 && args.Length <= 2 && args[0] == "--handoff";
+        IntPtr target = IntPtr.Zero;
+        if (handoff && args.Length == 2)
+        {
+            long handle;
+            uint processId;
+            if (!long.TryParse(args[1], out handle) || handle <= 0 ||
+                GetWindowThreadProcessId(new IntPtr(handle), out processId) == 0 ||
+                !BelongsToCodexPackage((int)processId))
+                return 2;
+            target = new IntPtr(handle);
+        }
         bool playbackOnly = preview || handoff;
         if (args.Length == 1)
         {
@@ -85,10 +97,10 @@ internal static class Launcher
             }
         }
 
-        return RunPlayer(playbackOnly, handoff);
+        return RunPlayer(playbackOnly, handoff, target);
     }
 
-    private static int RunPlayer(bool playbackOnly, bool handoff)
+    private static int RunPlayer(bool playbackOnly, bool handoff, IntPtr target)
     {
         bool firstInstance;
         using (var instance = new Mutex(true, @"Local\CodexWhaleIntro", out firstInstance))
@@ -102,8 +114,17 @@ internal static class Launcher
 
             try
             {
+                if (target != IntPtr.Zero)
+                {
+                    bool maximized = WindowBounds.MaximizeForStartup(target);
+                    WriteStartupLog(maximized ? "Codex window maximized for startup playback."
+                        : "Codex window did not maximize in time. Using its current bounds.");
+                }
+
                 var app = new Application();
-                var splash = new SplashWindow(handoff ? (Func<bool>)IsCodexReady : null);
+                if (handoff && target == IntPtr.Zero)
+                    target = FindCodexWindow();
+                var splash = new SplashWindow(handoff ? (Func<bool>)(() => HasInteractiveContent(target)) : null, target);
                 if (handoff)
                     splash.ContentRendered += delegate { WriteStartupLog("Playback window shown."); };
                 app.Run(splash);
@@ -229,7 +250,7 @@ internal static class Launcher
 
                 latestStart = started;
                 WriteStartupLog("New Codex process opened its main window. PID: " + processId);
-                PlayFromWatcher();
+                PlayFromWatcher(window);
             }
         }
         catch (ArgumentException)
@@ -265,21 +286,21 @@ internal static class Launcher
         }
     }
 
-    private static bool IsCodexReady()
+    private static IntPtr FindCodexWindow()
     {
-        bool found = false;
+        IntPtr found = IntPtr.Zero;
         foreach (Process process in Process.GetProcessesByName("ChatGPT"))
         {
             using (process)
             {
-                if (found)
+                if (found != IntPtr.Zero)
                     continue;
 
                 try
                 {
                     IntPtr handle = process.MainWindowHandle;
                     if (handle != IntPtr.Zero && BelongsToCodexPackage(process.Id))
-                        found = HasInteractiveContent(handle);
+                        found = handle;
                 }
                 catch (Exception error)
                 {
@@ -292,26 +313,28 @@ internal static class Launcher
 
     private static bool HasInteractiveContent(IntPtr handle)
     {
+        if (handle == IntPtr.Zero)
+            return false;
+
         var window = AutomationElement.FromHandle(handle);
         if (window == null || window.Current.IsOffscreen)
             return false;
 
+        // The shell can expose its navigation controls before the conversation has rendered.
         var chatOrSignIn = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
             new AndCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                 new OrCondition(
-                    new PropertyCondition(AutomationElement.NameProperty, "New chat", PropertyConditionFlags.IgnoreCase),
                     new PropertyCondition(AutomationElement.NameProperty, "Sign in", PropertyConditionFlags.IgnoreCase),
                     new PropertyCondition(AutomationElement.NameProperty, "Log in", PropertyConditionFlags.IgnoreCase),
-                    new PropertyCondition(AutomationElement.NameProperty, "新建聊天"),
-                    new PropertyCondition(AutomationElement.NameProperty, "新建对话"),
-                    new PropertyCondition(AutomationElement.NameProperty, "登录"),
-                    new PropertyCondition(AutomationElement.NameProperty, "切换模式，当前模式：Codex"))));
+                    new PropertyCondition(AutomationElement.NameProperty, "登录"))));
         var interactive = new AndCondition(chatOrSignIn,
             new PropertyCondition(AutomationElement.IsEnabledProperty, true),
             new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
-        if (window.FindFirst(TreeScope.Descendants, interactive) != null)
+        var document = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
+        var page = window.FindFirst(TreeScope.Descendants, document);
+        if (page != null && page.FindFirst(TreeScope.Descendants, interactive) != null)
             return true;
 
         // Chromium can expose the renderer later than the window's initial accessibility tree.
@@ -324,12 +347,12 @@ internal static class Launcher
         return content != null && content.FindFirst(TreeScope.Descendants, interactive) != null;
     }
 
-    private static void PlayFromWatcher()
+    private static void PlayFromWatcher(IntPtr window)
     {
         try
         {
             using (var current = Process.GetCurrentProcess())
-            using (var player = Process.Start(new ProcessStartInfo(current.MainModule.FileName, "--handoff")
+            using (var player = Process.Start(new ProcessStartInfo(current.MainModule.FileName, "--handoff " + window.ToInt64())
             {
                 UseShellExecute = false
             }))
@@ -389,10 +412,12 @@ internal sealed class SplashWindow : Window
     private static readonly TimeSpan EndingReserve = TimeSpan.FromMilliseconds(480);
     private static readonly TimeSpan MaximumHandoffWait = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ReadinessPollInterval = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan ReadinessSettleTime = TimeSpan.FromMilliseconds(900);
     private readonly MediaElement video;
     private readonly DispatcherTimer watchdog;
     private readonly DispatcherTimer handoffTimer;
     private readonly Func<bool> checkReady;
+    private readonly IntPtr target;
     private readonly Stopwatch elapsed = new Stopwatch();
     private Task<bool> readinessProbe;
     private TimeSpan nextProbe;
@@ -400,25 +425,32 @@ internal sealed class SplashWindow : Window
     private TimeSpan? holdPosition;
     private TimeSpan? handoffDeadline;
     private bool dynamicHandoff;
+    private TimeSpan? readySince;
     private bool interfaceReady;
+    private Rect splashBounds = Rect.Empty;
     private bool finishing;
 
     public bool PlaybackFailed { get; private set; }
 
-    public SplashWindow(Func<bool> checkReady)
+    public SplashWindow(Func<bool> checkReady, IntPtr target = default(IntPtr))
     {
         this.checkReady = checkReady;
+        this.target = target;
         Title = "Codex Saki 启动动画";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
         ShowInTaskbar = false;
         Topmost = true;
+        AllowsTransparency = true;
         Background = Brushes.Black;
-        Left = 0;
-        Top = 0;
-        Width = SystemParameters.PrimaryScreenWidth;
-        Height = SystemParameters.PrimaryScreenHeight;
+        Rect workArea = SystemParameters.WorkArea;
+        Left = workArea.Left;
+        Top = workArea.Top;
+        Width = workArea.Width;
+        Height = workArea.Height;
+        if (target != IntPtr.Zero)
+            SourceInitialized += delegate { FollowTargetWindow(); };
 
         video = new MediaElement
         {
@@ -532,6 +564,9 @@ internal sealed class SplashWindow : Window
 
     private void CheckHandoff(object sender, EventArgs args)
     {
+        if (target != IntPtr.Zero)
+            FollowTargetWindow();
+
         TimeSpan now = elapsed.Elapsed;
         if (readinessProbe != null && readinessProbe.IsCompleted)
         {
@@ -541,13 +576,20 @@ internal sealed class SplashWindow : Window
                 Trace.WriteLine(completedProbe.Exception);
             if (completedProbe.Status == TaskStatus.RanToCompletion && completedProbe.Result)
             {
-                interfaceReady = true;
-                Launcher.WriteStartupLog("Codex interface detected.");
-                if (!dynamicHandoff || handoffDeadline.HasValue)
+                if (!readySince.HasValue)
+                    readySince = now;
+                interfaceReady = now - readySince.Value >= ReadinessSettleTime;
+                if (interfaceReady && (!dynamicHandoff || handoffDeadline.HasValue))
                 {
+                    Launcher.WriteStartupLog("Codex content is ready and stable.");
                     ResumeEnding();
                     return;
                 }
+            }
+            else
+            {
+                readySince = null;
+                interfaceReady = false;
             }
         }
 
@@ -564,6 +606,8 @@ internal sealed class SplashWindow : Window
         {
             if (dynamicHandoff && (checkReady == null || interfaceReady))
             {
+                if (interfaceReady)
+                    Launcher.WriteStartupLog("Codex content was ready at the handoff marker.");
                 Finish(HandoffFade);
                 return;
             }
@@ -580,12 +624,22 @@ internal sealed class SplashWindow : Window
             handoffDeadline = now + MaximumHandoffWait;
         }
 
-        if (checkReady != null && !interfaceReady && readinessProbe == null && now >= nextProbe)
+        if (checkReady != null && readinessProbe == null && now >= nextProbe)
         {
             // The other app's UI Automation provider can take time to answer.
             readinessProbe = Task.Run(checkReady);
             nextProbe = now + ReadinessPollInterval;
         }
+    }
+
+    private void FollowTargetWindow()
+    {
+        Rect bounds = WindowBounds.GetVisibleWorkArea(target);
+        if (bounds.IsEmpty || bounds == splashBounds)
+            return;
+
+        if (WindowBounds.Move(new WindowInteropHelper(this).Handle, bounds))
+            splashBounds = bounds;
     }
 
     private void ResumeEnding()
@@ -614,7 +668,7 @@ internal sealed class SplashWindow : Window
         handoffTimer.Stop();
         var fade = new DoubleAnimation(0, new Duration(fadeDuration));
         fade.Completed += delegate { Close(); };
-        video.BeginAnimation(OpacityProperty, fade);
+        BeginAnimation(OpacityProperty, fade);
         video.BeginAnimation(MediaElement.VolumeProperty,
             new DoubleAnimation(0, new Duration(fadeDuration)));
     }
@@ -623,5 +677,89 @@ internal sealed class SplashWindow : Window
     {
         PlaybackFailed = true;
         Close();
+    }
+}
+
+internal static class WindowBounds
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+
+        public Rect ToRect()
+        {
+            return Right > Left && Bottom > Top
+                ? new Rect(Left, Top, Right - Left, Bottom - Top)
+                : Rect.Empty;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public NativeRect Monitor, WorkArea;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+
+    public static bool MaximizeForStartup(IntPtr target)
+    {
+        if (IsZoomed(target))
+            return true;
+
+        const int maximize = 3;
+        if (!ShowWindowAsync(target, maximize))
+            return false;
+
+        // The target owns the resize. Give it a short head start before showing the player.
+        var wait = Stopwatch.StartNew();
+        while (wait.ElapsedMilliseconds < 500 && !IsZoomed(target))
+            Thread.Sleep(25);
+        return IsZoomed(target);
+    }
+
+    public static Rect GetVisibleWorkArea(IntPtr target)
+    {
+        NativeRect window;
+        if (IsIconic(target) || !GetWindowRect(target, out window))
+            return Rect.Empty;
+
+        const uint nearestMonitor = 2;
+        var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (!GetMonitorInfo(MonitorFromWindow(target, nearestMonitor), ref info))
+            return Rect.Empty;
+
+        return Rect.Intersect(window.ToRect(), info.WorkArea.ToRect());
+    }
+
+    public static bool Move(IntPtr window, Rect bounds)
+    {
+        const uint retainZOrder = 0x0004;
+        const uint noActivate = 0x0010;
+        return SetWindowPos(window, IntPtr.Zero, (int)bounds.X, (int)bounds.Y,
+            (int)bounds.Width, (int)bounds.Height, retainZOrder | noActivate);
     }
 }
