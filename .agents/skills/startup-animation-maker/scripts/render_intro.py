@@ -196,8 +196,9 @@ def prepare_life(source, last, grid, args, source_fps):
         lower=0.25 + 0.75*smooth((y-0.22)/0.55),
         collar=smooth((y-0.72)/0.23) * smooth((x-0.68)/0.20),
         hair=smooth((luma-85)/95) * (1-smooth((x-0.70)/0.06)),
-        blink=prepare_blink(source, last, args.idle_eye, source_fps, *args.blink_range,
-                            skip_times=args.blink_skip))
+        blink=None if args.no_idle_blink else
+        prepare_blink(source, last, args.idle_eye, source_fps, *args.blink_range,
+                      skip_times=args.blink_skip))
 
 
 def lid_height(t):
@@ -233,11 +234,11 @@ def gaze_shift(t):
 def life_frame(life, last, position, t, idle_eye, args):
     ramp = float(smooth(t/0.65))
     strength = args.idle_life*ramp
-    y0, y1, x0, x1 = life["blink"]["box"]
-    lid = lid_height(t)
+    blink = life["blink"]
+    lid = lid_height(t) if blink is not None else 1.0
     portrait = last
     if lid < 0.999:
-        blink = life["blink"]
+        y0, y1, x0, x1 = blink["box"]
         crops = blink["crops"]
         # Use a single eyelid pose. The brow and cheek come from the anchor.
         crop = crops[round(lid*(len(crops)-1))]
@@ -548,6 +549,8 @@ def main():
                         help="Seconds the outer tips lag behind the rest of the idle hair.")
     parser.add_argument("--idle-life", type=float, default=0,
                         help="Strength of lifelike idle: real-eyelid blinks, saccades, pupil hippus, organic head motion (1 = standard).")
+    parser.add_argument("--no-idle-blink", action="store_true",
+                        help="Keep the eye open during lifelike idle without changing the opening shot.")
     parser.add_argument("--blink-range", type=float, nargs=2, default=(0.55, 2.30), metavar=("CLOSED", "OPEN"),
                         help="Less-open and fully open source times for the blink lookup.")
     parser.add_argument("--blink-skip", type=float, nargs="+", default=(), metavar="SECOND",
